@@ -24,12 +24,12 @@ const chat = [
 ].join('\r\n');
 
 test('عنوان المحادثة من اسم الملف', () => {
-  assert.equal(titleFromFilename('_دردشة_في_واتساب_مع_تجارب_نوره.txt'), 'تجارب نوره');
+  assert.equal(titleFromFilename('_دردشة_في_واتساب_مع_متجر_تجريبي.txt'), 'متجر تجريبي');
   assert.equal(titleFromFilename('WhatsApp Chat with Test Shop.txt'), 'Test Shop');
 });
 
 test('تحليل صيغة واتساب: عدد الرسائل والنظام والأسطر المتعددة', () => {
-  const r = parseWhatsAppExport(chat, { myNames: ['✨✨'], fileName: '_دردشة_في_واتساب_مع_تجارب_نوره.txt' });
+  const r = parseWhatsAppExport(chat, { myNames: ['✨✨'], fileName: '_دردشة_في_واتساب_مع_متجر_تجريبي.txt' });
   assert.equal(r.stats.total, 7);
   assert.equal(r.stats.system, 1);
   assert.deepEqual(r.senders.sort(), ['معلنة تجريبية', '✨✨'].sort());
