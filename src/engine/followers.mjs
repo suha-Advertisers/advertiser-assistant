@@ -9,6 +9,12 @@ const PLATFORM_LABELS = [
   ['youtube', /يوتيوب|youtube/i],
 ];
 
+/** اسم المنصة من نص (عنوان عمود أو بطاقة): tiktok|snapchat|instagram|x|youtube أو null */
+export function detectPlatform(text) {
+  for (const [name, re] of PLATFORM_LABELS) if (re.test(String(text ?? ''))) return name;
+  return null;
+}
+
 const SUFFIX = { k: 1e3, m: 1e6, 'ألف': 1e3, 'الف': 1e3, 'مليون': 1e6 };
 
 /** يحوّل "212k" و"1.3M" و"204,960" إلى عدد. الغامض يعيد null مع ambiguous */
