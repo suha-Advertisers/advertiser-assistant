@@ -84,11 +84,11 @@ test('ملف فارغ أو بلا ترويسات لا يسبب خطأ', () => {
 test('البيانات الحساسة: آيبان ورقم حساب ورموز شراكة تُحجب', () => {
   const body = 'البيانات البنكية\nالاسم:\nاسم تجريبي\nالآيبان:\nSA0000000000000000000000\nرقم الحساب:\n11100000000000\nرمز الشراكة\nadcode_00000000-0000-0000-0000-000000000000';
   const r = redactSensitive(body);
-  assert.deepEqual(r.findings.sort(), ['account_number', 'iban', 'partner_code']);
+  assert.deepEqual(r.findings.sort(), ['account_number', 'bank_block', 'iban', 'partner_code', 'token']);
   assert.equal(r.text.includes('SA0000'), false);
   assert.equal(r.text.includes('11100000000000'), false);
   assert.equal(r.text.includes('adcode_'), false);
-  assert.equal(r.text.includes('اسم تجريبي'), true);
+  assert.equal(r.text.includes('اسم تجريبي'), false); // اسم صاحب الحساب داخل الكتلة البنكية يُحجب أيضًا
 });
 
 test('نص عادي بأسعار لا يُحجب منه شيء', () => {
