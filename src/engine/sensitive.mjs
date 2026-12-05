@@ -2,6 +2,7 @@
 import { toAsciiDigits } from './normalize.mjs';
 
 const RULES = [
+  { kind: 'bank_block', re: /البيانات\s*البنكي[هة][\s\S]*$/g }, // من العنوان حتى نهاية الرسالة (يشمل اسم صاحب الحساب والبنك)
   { kind: 'iban', re: /(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}(?![A-Za-z0-9])/g },
   { kind: 'account_number', re: /(?:رقم\s*الحساب|حساب\s*رقم|account\s*(?:no\.?|number))\s*[:：]*\s*(\d[\d\s-]{6,24}\d)/gi, group: 1 },
   { kind: 'id_number', re: /(?:الهويه|الهوية|السجل\s*التجاري|الرقم\s*الضريبي|رقم\s*الاقامه|رقم\s*الإقامة)\s*[:：]*\s*(\d{9,15})/g, group: 1 },
@@ -28,8 +29,8 @@ export function detectSensitive(text) {
   const merged = [];
   for (const f of found) {
     const last = merged[merged.length - 1];
-    if (last && f.start < last.end) { last.end = Math.max(last.end, f.end); continue; }
-    merged.push({ ...f });
+    if (last && f.start < last.end) { last.end = Math.max(last.end, f.end); if (!last.kinds.includes(f.kind)) last.kinds.push(f.kind); continue; }
+    merged.push({ ...f, kinds: [f.kind] });
   }
   return merged;
 }
@@ -41,5 +42,5 @@ export function redactSensitive(text) {
   let out = '', pos = 0;
   for (const s of spans) { out += src.slice(pos, s.start) + `[محجوب:${s.kind}]`; pos = s.end; }
   out += src.slice(pos);
-  return { text: out, findings: spans.map(({ kind }) => kind) };
+  return { text: out, findings: [...new Set(spans.flatMap((x) => x.kinds))] };
 }
