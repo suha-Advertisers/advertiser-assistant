@@ -1,0 +1,175 @@
+// الاستيراد: ملف -> تحليل بالمحرك -> حفظ idempotent في Supabase على دفعات مع مؤشر استكمال.
+// لا يعتمد على المتصفح عدا crypto.subtle؛ يُمرَّر عميل Supabase من الخارج فيُختبر في Node.
+import { parseWhatsAppExport } from '../../src/engine/whatsapp.mjs';
+import { extractAll, runJob, newJob, toJobRow } from '../../src/engine/pipeline.mjs';
+import { buildInitialAdvertiser, completeness } from '../../src/engine/initial.mjs';
+import { parseWorkbook, advertiserToRecords } from '../../src/engine/excel.mjs';
+import { normalizeArabic } from '../../src/engine/normalize.mjs';
+import { redactSensitive } from '../../src/engine/sensitive.mjs';
+import { sha256Hex, detUuid } from './ids.js';
+
+export const ENGINE_VERSION = 'rules-2026.12';
+// ملف واتساب لا يحمل منطقة زمنية. افتراض معلن: توقيت السعودية.
+export const EXPORT_TZ_OFFSET = '+03:00';
+const PAGE = 1000;
+
+/** يرمي خطأ مقروءًا إن فشل طلب Supabase (نحافظ على code ليعرف المحرك أي أخطاء لا تُعاد). */
+export function must({ data, error }, what = 'request') {
+  if (error) { const e = new Error(`${what}: ${error.message}`); e.code = error.code; throw e; }
+  return data;
+}
+// أخطاء لا فائدة من إعادتها (صلاحيات/قيود): 42501 RLS، 23xxx قيود، PGRST3xx/JWT
+export const isRetryable = (e) => !(e?.code && /^(42501|23\d{3}|PGRST3|PGRST1)/.test(String(e.code)));
+
+// ---------- خطط تحليل (نقية، بلا شبكة) ----------
+export function planWhatsApp({ text, fileName, myNames }) {
+  const parsed = parseWhatsAppExport(text, { myNames, fileName });
+  const records = extractAll(parsed.messages);
+  const initial = buildInitialAdvertiser({ title: parsed.title, senders: parsed.senders, myNames, records });
+  return { parsed, records, initial };
+}
+
+export function messageRow(m, conversation_id) {
+  const body = redactSensitive(m.isSystem ? m.body : m.text).text;   // البيانات البنكية لا تُحفظ في الرسائل
+  return {
+    conversation_id, sent_at: m.sentAt ? `${m.sentAt}${EXPORT_TZ_OFFSET}` : null, sender: m.sender,
+    direction: m.direction, body, has_attachment: m.hasAttachment, fingerprint: m.fingerprint,
+  };
+}
+
+export function recordRow(r, ctx) {
+  return {
+    run_id: ctx.run_id, file_id: ctx.file_id, conversation_id: ctx.conversation_id ?? null,
+    message_id: r.message_fingerprint ? (ctx.fpToId?.get(r.message_fingerprint) ?? null) : null,
+    source_ref: r.source_ref ?? (r.message_ordinal != null ? `msg#${r.message_ordinal}` : null),
+    advertiser_id: r.advertiser_id ?? ctx.advertiser_id ?? null,
+    field: r.field, value_json: r.value, quote: r.quote, confidence: r.confidence, status: 'pending',
+    dedupe_key: r.dedupe_key, source_date: r.message_fingerprint ? (ctx.fpToDate?.get(r.message_fingerprint) ?? null) : null,
+  };
+}
+
+const ISSUE_AR = {
+  label_without_url: 'نص في خانة الرابط بلا رابط فعلي (تعذّر استخراج الحساب)', invalid_url: 'رابط غير صالح',
+  ambiguous_name_in_companion_sheet: 'الاسم يطابق أكثر من معلن في الورقة الرئيسية', no_match_in_main_sheet: 'لا يوجد معلن بهذا الاسم في الورقة الرئيسية',
+  ambiguous_number: 'رقم المتابعين غير واضح (قد يكون ألفًا أو عددًا كاملًا)', complex_text: 'سعر مكتوب بنص مركّب لا يمكن حسمه آليًا', invalid_or_out_of_range: 'قيمة غير صالحة أو خارج النطاق المعقول',
+};
+const COL_AR = { home: 'سعر منزلي', onsite: 'سعر حضوري' };
+const reasonText = (ref, iss) => `${ref} | ${COL_AR[iss.column] ?? iss.column ?? ''}${iss.column ? ': ' : ''}${ISSUE_AR[iss.issue] ?? iss.issue}${iss.raw ? ` — «${String(iss.raw).slice(0, 80)}»` : ''}`;
+
+const nameRows = async (advId, display, aliases, norm = normalizeArabic) => [
+  { id: await detUuid(`${advId}:n:${display}`), advertiser_id: advId, value: display, value_norm: norm(display), kind: 'primary' },
+  ...(await Promise.all(aliases.map(async (a) => ({ id: await detUuid(`${advId}:n:${a}`), advertiser_id: advId, value: a, value_norm: norm(a), kind: 'alias' })))),
+];
+
+// ---------- مشترك: مهمة معالجة قابلة للاستكمال ----------
+async function loadJob(sb, fileId) {
+  const row = must(await sb.from('processing_jobs').select('*').eq('file_id', fileId).maybeSingle(), 'load job');
+  if (!row) return newJob();
+  const c = row.cursor ?? {};
+  return { state: row.state, phase: c.phase ?? 'messages', cursor: { messages: c.messages ?? 0, records: c.records ?? 0 }, attempts: row.attempts ?? 0, error_code: row.error_code, last_heartbeat: row.last_heartbeat };
+}
+const saveJob = async (sb, fileId, job) => must(await sb.from('processing_jobs').upsert(toJobRow(fileId, job), { onConflict: 'file_id' }), 'save job');
+
+async function loadFingerprintMap(sb, conversationId) {
+  const map = new Map();
+  for (let from = 0; ; from += PAGE) {
+    const rows = must(await sb.from('extracted_messages').select('id,fingerprint').eq('conversation_id', conversationId).order('id').range(from, from + PAGE - 1), 'load messages');
+    rows.forEach((r) => map.set(r.fingerprint, r.id));
+    if (rows.length < PAGE) return map;
+  }
+}
+
+/** ينفّذ الحفظ على دفعات ويحدّث حالة الملف والمهمة. يعيد {state, job}. */
+async function drive(sb, { fileId, runId, messageRows, recordItems, makeRow, conversationId, size, retry, shouldStop, onProgress }) {
+  let job = await loadJob(sb, fileId);
+  if (job.state === 'done') return { state: 'done', job };
+  must(await sb.from('source_files').update({ state: 'processing' }).eq('id', fileId), 'file state');
+  const ctx = { fpToId: new Map() };
+  const saveMessages = async (batch) => { must(await sb.from('extracted_messages').upsert(batch, { onConflict: 'conversation_id,fingerprint', ignoreDuplicates: true }), 'save messages'); };
+  const saveRecords = async (batch) => {
+    if (conversationId && !ctx.loaded) { ctx.fpToId = await loadFingerprintMap(sb, conversationId); ctx.loaded = true; }
+    must(await sb.from('extraction_records').upsert(batch.map((r) => makeRow(r, ctx.fpToId)), { onConflict: 'run_id,dedupe_key', ignoreDuplicates: true }), 'save records');
+  };
+  const snap = { ...job, cursor: { ...job.cursor } };
+  const progress = (p) => {
+    snap.phase = p.phase; snap.cursor[p.phase === 'messages' ? 'messages' : 'records'] = p.cursor; snap.state = 'processing';
+    saveJob(sb, fileId, snap).catch(() => {});          // أفضل جهد: الحفظ idempotent فالمؤشر تحسين لا شرط صحة
+    onProgress?.({ ...p, messagesTotal: messageRows.length, recordsTotal: recordItems.length });
+  };
+  const out = await runJob(job, { messages: messageRows, records: recordItems, saveMessages, saveRecords, size, retry: { isRetryable, ...retry }, shouldStop, onProgress: progress });
+  await saveJob(sb, fileId, out);
+  const fileState = out.state === 'done' ? 'done' : out.state;      // paused | failed
+  must(await sb.from('source_files').update({ state: fileState }).eq('id', fileId), 'file state');
+  if (out.state === 'done') must(await sb.from('extraction_runs').update({ finished_at: new Date().toISOString() }).eq('id', runId), 'run finish');
+  return { state: out.state, job: out, error: out.error_code };
+}
+
+async function existingFile(sb, sha) {
+  return must(await sb.from('source_files').select('id,state,name').eq('sha256', sha).maybeSingle(), 'check file');
+}
+
+// ---------- واتساب ----------
+export async function ingestWhatsApp(sb, { name, bytes, myNames, size = 50, retry, shouldStop, onProgress }) {
+  const sha = await sha256Hex(bytes);
+  const prior = await existingFile(sb, sha);
+  if (prior?.state === 'done') return { status: 'already_imported', fileId: prior.id, name: prior.name };
+
+  const text = new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+  const plan = planWhatsApp({ text, fileName: name, myNames });
+  const fileId = await detUuid(`${sha}:file`), convId = await detUuid(`${sha}:conv`), runId = await detUuid(`${sha}:run`), advId = await detUuid(`${sha}:adv`);
+
+  must(await sb.from('source_files').upsert({ id: fileId, sha256: sha, name, file_type: 'whatsapp_txt', size_bytes: bytes.byteLength, state: 'queued' }, { onConflict: 'id', ignoreDuplicates: true }), 'save file');
+  must(await sb.from('advertisers').upsert({ id: advId, display_name: plan.initial.display_name, status: plan.initial.status }, { onConflict: 'id', ignoreDuplicates: true }), 'save advertiser');
+  must(await sb.from('advertiser_names').upsert(await nameRows(advId, plan.initial.display_name, plan.initial.aliases), { onConflict: 'id', ignoreDuplicates: true }), 'save names');
+  const others = plan.parsed.senders.filter((s) => s && !(myNames ?? []).map(normalizeArabic).includes(normalizeArabic(s)));
+  must(await sb.from('source_conversations').upsert({ id: convId, file_id: fileId, title: plan.parsed.title, owner_hint: plan.initial.display_name, owner_advertiser_id: advId, link_status: 'probable', is_group: others.length > 1, message_count: plan.parsed.messages.length }, { onConflict: 'id', ignoreDuplicates: true }), 'save conversation');
+  must(await sb.from('extraction_runs').upsert({ id: runId, file_id: fileId, engine_version: ENGINE_VERSION, method: 'rules' }, { onConflict: 'id', ignoreDuplicates: true }), 'save run');
+
+  const fpToDate = new Map(plan.parsed.messages.map((m) => [m.fingerprint, m.sentAt ? `${m.sentAt}${EXPORT_TZ_OFFSET}` : null]));
+  const r = await drive(sb, {
+    fileId, runId, conversationId: convId, size, retry, shouldStop, onProgress,
+    messageRows: plan.parsed.messages.map((m) => messageRow(m, convId)),
+    recordItems: plan.records,
+    makeRow: (rec, fpToId) => recordRow(rec, { run_id: runId, file_id: fileId, conversation_id: convId, advertiser_id: advId, fpToId, fpToDate }),
+  });
+  return { status: r.state, fileId, advertiserId: advId, error: r.error, summary: { messages: plan.parsed.messages.length, records: plan.records.length, missing: plan.initial.missing, dateOrderAmbiguous: plan.parsed.dateOrderAmbiguous } };
+}
+
+// ---------- إكسل ----------
+export async function ingestExcel(sb, { name, bytes, sheets, size = 50, retry, shouldStop, onProgress, parseOpts }) {
+  const sha = await sha256Hex(bytes);
+  const prior = await existingFile(sb, sha);
+  if (prior?.state === 'done') return { status: 'already_imported', fileId: prior.id, name: prior.name };
+
+  const wb = parseWorkbook(sheets, parseOpts ?? {});
+  const fileId = await detUuid(`${sha}:file`), runId = await detUuid(`${sha}:run`);
+  const isCsv = /\.csv$/i.test(name);
+  must(await sb.from('source_files').upsert({ id: fileId, sha256: sha, name, file_type: isCsv ? 'csv' : 'excel', size_bytes: bytes.byteLength, state: 'queued' }, { onConflict: 'id', ignoreDuplicates: true }), 'save file');
+  must(await sb.from('extraction_runs').upsert({ id: runId, file_id: fileId, engine_version: ENGINE_VERSION, method: 'rules' }, { onConflict: 'id', ignoreDuplicates: true }), 'save run');
+
+  const items = []; const advRows = []; const names = []; const queue = [];
+  for (const a of wb.advertisers) {
+    const advId = await detUuid(`${sha}:adv:${a.source_ref}`);
+    const recs = advertiserToRecords(a).map((r) => ({ ...r, advertiser_id: advId }));
+    const c = completeness(recs);
+    advRows.push({ id: advId, display_name: a.name, status: c.status });
+    names.push(...await nameRows(advId, a.name, []));
+    items.push(...recs);
+    for (const [k, iss] of (a.issues ?? []).entries()) {
+      queue.push({ id: await detUuid(`${sha}:q:${a.source_ref}:${k}`), item_type: 'excel_issue', item_id: advId, status: 'open', reason: reasonText(a.source_ref, iss) });
+    }
+  }
+  for (const [k, iss] of wb.issues.entries()) {
+    const target = advRows.find((x) => x.display_name === wb.advertisers.find((a) => a.source_ref === iss.source_ref)?.name);
+    if (target) queue.push({ id: await detUuid(`${sha}:qs:${k}`), item_type: 'excel_issue', item_id: target.id, status: 'open', reason: reasonText(iss.source_ref, { issue: iss.issue }) });
+  }
+  for (let i = 0; i < advRows.length; i += size) must(await sb.from('advertisers').upsert(advRows.slice(i, i + size), { onConflict: 'id', ignoreDuplicates: true }), 'save advertisers');
+  for (let i = 0; i < names.length; i += size) must(await sb.from('advertiser_names').upsert(names.slice(i, i + size), { onConflict: 'id', ignoreDuplicates: true }), 'save names');
+  for (let i = 0; i < queue.length; i += size) must(await sb.from('review_queue').upsert(queue.slice(i, i + size), { onConflict: 'id', ignoreDuplicates: true }), 'save review queue');
+
+  const r = await drive(sb, {
+    fileId, runId, conversationId: null, size, retry, shouldStop, onProgress, messageRows: [], recordItems: items,
+    makeRow: (rec) => recordRow(rec, { run_id: runId, file_id: fileId }),
+  });
+  return { status: r.state, fileId, error: r.error, summary: { advertisers: wb.advertisers.length, records: items.length, reviewItems: queue.length, skipped_sheets: wb.skipped_sheets, unmapped_headers: wb.unmapped_headers } };
+}
