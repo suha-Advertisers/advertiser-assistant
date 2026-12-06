@@ -2,5 +2,9 @@
   "name": "advertiser-assistant",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test" }
+  "scripts": {
+    "test": "node --test",
+    "test:browser": "node test/browser/e2e.mjs",
+    "serve": "node -e \"import('./test/support/static-server.mjs').then(async m=>{const s=await m.startStatic();console.log(s.url+'/web/index.html');process.stdin.resume();})\""
+  }
 }
