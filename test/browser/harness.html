@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>harness</title>
+<script src="/web/vendor/exceljs.min.js"></script>
+<script type="module">
+  import { readXlsx, writeXlsx } from '/web/js/xlsx-io.js';
+  import { parseWorkbook } from '/src/engine/excel.mjs';
+  import { buildExportSheets } from '/src/engine/export.mjs';
+  window.__t = { readXlsx, writeXlsx, parseWorkbook, buildExportSheets, ready: true };
+</script>
