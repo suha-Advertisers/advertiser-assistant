@@ -2,7 +2,7 @@
 @media (prefers-color-scheme: dark) { :root { --bg:#12161c; --card:#1a2028; --ink:#e7ecf2; --mut:#9aa7b6; --line:#2b3441; --pri:#6aa6ec; --pri-ink:#0c1118; --ok:#58c58d; --warn:#e0a54a; --bad:#ff8a80; --soft:#202938; } }
 * { box-sizing: border-box; }
 html { font-size: 16px; }
-body { margin:0; background:var(--bg); color:var(--ink); font-family:"Segoe UI","Noto Naskh Arabic","Noto Sans Arabic",Tahoma,system-ui,sans-serif; line-height:1.7; }
+body { margin:0; padding-inline:env(safe-area-inset-left) env(safe-area-inset-right); padding-block-end:env(safe-area-inset-bottom); background:var(--bg); color:var(--ink); font-family:"Segoe UI","Noto Naskh Arabic","Noto Sans Arabic",Tahoma,system-ui,sans-serif; line-height:1.7; }
 a { color:var(--pri); text-decoration:none; } a:hover { text-decoration:underline; }
 .boot { padding:2rem; text-align:center; color:var(--mut); }
 header.top { background:var(--card); border-block-end:1px solid var(--line); position:sticky; inset-block-start:0; z-index:5; }
