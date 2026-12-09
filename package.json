@@ -5,6 +5,7 @@
   "scripts": {
     "test": "node --test",
     "test:browser": "node test/browser/e2e.mjs",
-    "serve": "node -e \"import('./test/support/static-server.mjs').then(async m=>{const s=await m.startStatic();console.log(s.url+'/web/index.html');process.stdin.resume();})\""
+    "serve": "node -e \"import('./test/support/static-server.mjs').then(async m=>{const s=await m.startStatic();console.log(s.url+'/web/index.html');process.stdin.resume();})\"",
+    "test:ocr": "node test/browser/ocr-quality.mjs"
   }
 }

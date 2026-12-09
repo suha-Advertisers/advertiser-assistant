@@ -4,7 +4,7 @@
 
 - `src/engine/` نواة الاستخراج (بلا اعتماديات): توحيد، واتساب، أسعار، متابعون، بيانات حساسة.
 - `web/` الواجهة: تطبيق صفحة واحدة عربي RTL بلا خطوة بناء. تشغيل محلي: `npm run serve`.
-- `test/` الاختبارات: `npm test` (يتطلب Node 20+)، و`npm run test:browser` لسيناريو المتصفح الكامل (Playwright + Chromium).
+- `test/` الاختبارات: `npm test` (يتطلب Node 20+)، و`npm run test:browser` لسيناريو المتصفح الكامل، و`npm run test:ocr` لجودة القراءة من الصور (Playwright + Chromium).
 - `supabase/migrations/` نسخ مرجعية من الترحيلات المطبّقة فعليًا على مشروع المساعد. `supabase/proposed/` ترحيلات مقترحة غير مطبّقة.
 - `NOTES-ar.md` ما أُنجز وما لم يكتمل.
 
