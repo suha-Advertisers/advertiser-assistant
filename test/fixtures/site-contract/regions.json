@@ -1,0 +1,370 @@
+{
+ "regions": [
+  {
+   "slug": "riyadh",
+   "name_ar": "منطقة الرياض"
+  },
+  {
+   "slug": "makkah",
+   "name_ar": "منطقة مكة المكرمة"
+  },
+  {
+   "slug": "eastern",
+   "name_ar": "المنطقة الشرقية"
+  },
+  {
+   "slug": "madinah",
+   "name_ar": "منطقة المدينة المنورة"
+  },
+  {
+   "slug": "qassim",
+   "name_ar": "منطقة القصيم"
+  },
+  {
+   "slug": "asir",
+   "name_ar": "منطقة عسير"
+  },
+  {
+   "slug": "tabuk",
+   "name_ar": "منطقة تبوك"
+  },
+  {
+   "slug": "hail",
+   "name_ar": "منطقة حائل"
+  },
+  {
+   "slug": "jazan",
+   "name_ar": "منطقة جازان"
+  },
+  {
+   "slug": "najran",
+   "name_ar": "منطقة نجران"
+  },
+  {
+   "slug": "jouf",
+   "name_ar": "منطقة الجوف"
+  },
+  {
+   "slug": "northern-borders",
+   "name_ar": "منطقة الحدود الشمالية"
+  },
+  {
+   "slug": "baha",
+   "name_ar": "منطقة الباحة"
+  }
+ ],
+ "cities": [
+  {
+   "region_slug": "riyadh",
+   "name_ar": "شمال الرياض"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "جنوب الرياض"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "شرق الرياض"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "غرب الرياض"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "وسط الرياض"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "الخرج"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "الدرعية"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "المجمعة"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "الدوادمي"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "الزلفي"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "وادي الدواسر"
+  },
+  {
+   "region_slug": "riyadh",
+   "name_ar": "عفيف"
+  },
+  {
+   "region_slug": "makkah",
+   "name_ar": "مكة المكرمة"
+  },
+  {
+   "region_slug": "makkah",
+   "name_ar": "جدة"
+  },
+  {
+   "region_slug": "makkah",
+   "name_ar": "الطائف"
+  },
+  {
+   "region_slug": "makkah",
+   "name_ar": "رابغ"
+  },
+  {
+   "region_slug": "makkah",
+   "name_ar": "القنفذة"
+  },
+  {
+   "region_slug": "makkah",
+   "name_ar": "الليث"
+  },
+  {
+   "region_slug": "makkah",
+   "name_ar": "الجموم"
+  },
+  {
+   "region_slug": "eastern",
+   "name_ar": "الدمام"
+  },
+  {
+   "region_slug": "eastern",
+   "name_ar": "الخبر"
+  },
+  {
+   "region_slug": "eastern",
+   "name_ar": "الظهران"
+  },
+  {
+   "region_slug": "eastern",
+   "name_ar": "الأحساء"
+  },
+  {
+   "region_slug": "eastern",
+   "name_ar": "الجبيل"
+  },
+  {
+   "region_slug": "eastern",
+   "name_ar": "القطيف"
+  },
+  {
+   "region_slug": "eastern",
+   "name_ar": "حفر الباطن"
+  },
+  {
+   "region_slug": "eastern",
+   "name_ar": "الخفجي"
+  },
+  {
+   "region_slug": "madinah",
+   "name_ar": "المدينة المنورة"
+  },
+  {
+   "region_slug": "madinah",
+   "name_ar": "ينبع"
+  },
+  {
+   "region_slug": "madinah",
+   "name_ar": "العلا"
+  },
+  {
+   "region_slug": "madinah",
+   "name_ar": "بدر"
+  },
+  {
+   "region_slug": "madinah",
+   "name_ar": "خيبر"
+  },
+  {
+   "region_slug": "madinah",
+   "name_ar": "المهد"
+  },
+  {
+   "region_slug": "qassim",
+   "name_ar": "بريدة"
+  },
+  {
+   "region_slug": "qassim",
+   "name_ar": "عنيزة"
+  },
+  {
+   "region_slug": "qassim",
+   "name_ar": "الرس"
+  },
+  {
+   "region_slug": "qassim",
+   "name_ar": "البكيرية"
+  },
+  {
+   "region_slug": "qassim",
+   "name_ar": "المذنب"
+  },
+  {
+   "region_slug": "qassim",
+   "name_ar": "البدائع"
+  },
+  {
+   "region_slug": "asir",
+   "name_ar": "أبها"
+  },
+  {
+   "region_slug": "asir",
+   "name_ar": "خميس مشيط"
+  },
+  {
+   "region_slug": "asir",
+   "name_ar": "بيشة"
+  },
+  {
+   "region_slug": "asir",
+   "name_ar": "النماص"
+  },
+  {
+   "region_slug": "asir",
+   "name_ar": "محايل عسير"
+  },
+  {
+   "region_slug": "asir",
+   "name_ar": "سراة عبيدة"
+  },
+  {
+   "region_slug": "tabuk",
+   "name_ar": "تبوك"
+  },
+  {
+   "region_slug": "tabuk",
+   "name_ar": "الوجه"
+  },
+  {
+   "region_slug": "tabuk",
+   "name_ar": "ضباء"
+  },
+  {
+   "region_slug": "tabuk",
+   "name_ar": "تيماء"
+  },
+  {
+   "region_slug": "tabuk",
+   "name_ar": "أملج"
+  },
+  {
+   "region_slug": "tabuk",
+   "name_ar": "حقل"
+  },
+  {
+   "region_slug": "hail",
+   "name_ar": "حائل"
+  },
+  {
+   "region_slug": "hail",
+   "name_ar": "بقعاء"
+  },
+  {
+   "region_slug": "hail",
+   "name_ar": "الغزالة"
+  },
+  {
+   "region_slug": "hail",
+   "name_ar": "الشنان"
+  },
+  {
+   "region_slug": "jazan",
+   "name_ar": "جازان"
+  },
+  {
+   "region_slug": "jazan",
+   "name_ar": "صبيا"
+  },
+  {
+   "region_slug": "jazan",
+   "name_ar": "أبو عريش"
+  },
+  {
+   "region_slug": "jazan",
+   "name_ar": "صامطة"
+  },
+  {
+   "region_slug": "jazan",
+   "name_ar": "فرسان"
+  },
+  {
+   "region_slug": "jazan",
+   "name_ar": "بيش"
+  },
+  {
+   "region_slug": "najran",
+   "name_ar": "نجران"
+  },
+  {
+   "region_slug": "najran",
+   "name_ar": "شرورة"
+  },
+  {
+   "region_slug": "najran",
+   "name_ar": "حبونا"
+  },
+  {
+   "region_slug": "najran",
+   "name_ar": "بدر الجنوب"
+  },
+  {
+   "region_slug": "jouf",
+   "name_ar": "سكاكا"
+  },
+  {
+   "region_slug": "jouf",
+   "name_ar": "دومة الجندل"
+  },
+  {
+   "region_slug": "jouf",
+   "name_ar": "القريات"
+  },
+  {
+   "region_slug": "jouf",
+   "name_ar": "طبرجل"
+  },
+  {
+   "region_slug": "northern-borders",
+   "name_ar": "عرعر"
+  },
+  {
+   "region_slug": "northern-borders",
+   "name_ar": "رفحاء"
+  },
+  {
+   "region_slug": "northern-borders",
+   "name_ar": "طريف"
+  },
+  {
+   "region_slug": "northern-borders",
+   "name_ar": "العويقيلة"
+  },
+  {
+   "region_slug": "baha",
+   "name_ar": "الباحة"
+  },
+  {
+   "region_slug": "baha",
+   "name_ar": "بلجرشي"
+  },
+  {
+   "region_slug": "baha",
+   "name_ar": "المندق"
+  },
+  {
+   "region_slug": "baha",
+   "name_ar": "المخواة"
+  },
+  {
+   "region_slug": "baha",
+   "name_ar": "قلوة"
+  }
+ ]
+}
