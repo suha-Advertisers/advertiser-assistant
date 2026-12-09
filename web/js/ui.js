@@ -24,7 +24,7 @@ export function toast(text, ms = 3500) {
 /** حوار تأكيد/اختيار. fields: [{name,label,options:[[value,text]]}] يعيد null عند الإلغاء أو كائن القيم */
 export function ask({ title, body, fields = [], ok = 'تأكيد', cancel = 'إلغاء' }) {
   return new Promise((resolve) => {
-    const sels = fields.map((f) => h('select', { name: f.name, id: `f-${f.name}` }, f.options.map(([v, t]) => h('option', { value: v }, t))));
+    const sels = fields.map((f) => (f.options ? h('select', { name: f.name, id: `f-${f.name}` }, f.options.map(([v, t]) => h('option', { value: v }, t))) : h('input', { name: f.name, id: `f-${f.name}`, type: f.type ?? 'text', autocomplete: f.autocomplete ?? 'off', dir: f.dir, required: f.required, placeholder: f.placeholder })));
     const dlg = h('dialog', {}, h('form', { method: 'dialog' },
       h('h2', {}, title), body && (typeof body === 'string' ? h('p', {}, body) : body),
       fields.map((f, i) => [h('label', { for: `f-${f.name}` }, f.label), sels[i]]),
