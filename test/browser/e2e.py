@@ -3,8 +3,9 @@ import sys, json, io, urllib.request, os
 from playwright.sync_api import sync_playwright, expect
 import openpyxl
 
-WEB, API = sys.argv[1], sys.argv[2]
+WEB, API, SITE = sys.argv[1], sys.argv[2], sys.argv[3]
 def db(t): return json.load(urllib.request.urlopen(f'{API}/__db/{t}'))
+def dbs(t): return json.load(urllib.request.urlopen(f'{SITE}/__db/{t}'))
 def ok(msg): print('✓', msg)
 import time
 def wait_for(fn, what, timeout=6):
@@ -180,6 +181,41 @@ with sync_playwright() as p:
     pg.click('nav >> text=المعلنون'); expect(pg.locator('h1')).to_contain_text(f'المعلنون ({before - 1})'); ok('المعلن المدموج اختفى من قائمة المعلنين')
     pg.click('nav >> text=التكرارات'); pg.click('role=tab[name*="تم دمجها"]'); expect(pg.locator('tbody tr')).to_have_count(1)
     pg.click('button:has-text("تراجع")'); wait_for(lambda: db('merge_log')[0]['undone_at'] and len([a for a in db('advertisers') if not a.get('merged_into_id')]) == before, 'التراجع'); ok('التراجع عن الدمج أعاد المعلن')
+
+    # ---- اعتماد الكل
+    pg.click('nav >> text=المراجعة'); expect(pg.locator('h1')).to_have_text('المراجعة')
+    pend0 = len([r for r in db('extraction_records') if r['status'] in ('pending', 'conflict')]); assert pend0 > 5, pend0
+    expect(pg.locator('button.pri', has_text='اعتماد الكل')).to_be_enabled(); pg.click('button.pri:has-text("اعتماد الكل")')
+    expect(pg.locator('dialog')).to_contain_text('اعتماد'); pg.click('dialog button.pri')
+    expect(pg.locator('.msg.ok', has_text='اعتُمد')).to_be_visible(timeout=60000)
+    pend1 = len([r for r in db('extraction_records') if r['status'] in ('pending', 'conflict')])
+    assert pend1 < pend0 and pend1 > 0, (pend0, pend1)
+    expect(pg.locator('.msg.warn', has_text='بقي معلّقًا')).to_be_visible()
+    approved_advs = [a for a in db('advertisers') if a['status'] == 'approved']; assert len(approved_advs) >= 2, approved_advs
+    ok(f'اعتماد الكل: من {pend0} معلّقًا صار {pend1} (الباقي يحتاج قرارك مع السبب)، ومعلنون معتمدون تلقائيًا: {len(approved_advs)}')
+    assert not any(p['slot'] == 'home' and p['verification'] == 'approved' and [x for x in db('advertiser_prices') if x['advertiser_id'] == p['advertiser_id'] and x['slot'] == 'home' and x['verification'] == 'approved' and x['id'] != p['id']] for p in db('advertiser_prices')); ok('لم يتكرر سعر معتمد في خانة واحدة')
+
+    # ---- إرسال مباشر إلى موقع دليل المعلنين
+    pg.click('nav >> text=الإعدادات'); card = pg.locator('.card', has_text='ربط موقع دليل المعلنين')
+    pg.fill('#site-url', SITE); pg.fill('#site-key', 'test-publishable-key-0123456789'); card.locator('button.pri').click(); expect(pg.locator('.toast')).to_contain_text('حُفظ ربط الموقع')
+    pg.fill('#site-key', 'service_role_secret_key_0123456789'); card.locator('button.pri').click(); expect(pg.locator('.toast')).to_contain_text('غير صالح'); ok('مفتاح service_role يُرفض عند ربط الموقع')
+    pg.fill('#site-key', 'test-publishable-key-0123456789'); card.locator('button.pri').click()
+    pg.click('nav >> text=التصدير'); pg.click('button:has-text("معاينة الإرسال")'); expect(pg.locator('dialog')).to_contain_text('الدخول إلى الموقع')
+    pg.fill('dialog input[type=email]', 'site@test'); pg.fill('dialog input[type=password]', 'غلط'); pg.click('dialog button.pri')
+    expect(pg.locator('.msg.bad', has_text='غير صحيحة')).to_be_visible(); ok('كلمة مرور الموقع الخاطئة: رسالة واضحة')
+    pg.click('button:has-text("معاينة الإرسال")'); pg.fill('dialog input[type=email]', 'site@test'); pg.fill('dialog input[type=password]', 'spw'); pg.click('dialog button.pri')
+    expect(pg.locator('.msg.ok', has_text='المعاينة (لم يُكتب شيء بعد)')).to_be_visible(timeout=20000); pg.screenshot(path='/tmp/e2e-push-preview.png')
+    assert len(dbs('advertisers')) == 1, 'المعاينة لا تكتب'
+    expect(pg.locator('.msg.warn', has_text='قيمهم مختلفة عن الموقع')).to_contain_text('نورة'); ok('المعاينة: لا كتابة، وتعارض سعر نورة (999 بالموقع) معروض')
+    pg.click('button:has-text("إرسال الآن")'); expect(pg.locator('.msg.ok', has_text='تم:')).to_be_visible(timeout=20000)
+    S = dbs('advertisers'); nora = [a for a in S if a['id'] == 'S-nora'][0]
+    assert nora['price_home'] == 999, 'السعر الموجود لم يُستبدل'; assert nora['price_attendance'] == 1800 and nora.get('snapchat_url') == 'https://www.snapchat.com/add/noura_ad', nora
+    assert len([a for a in S if a['full_name'] == 'نورة']) == 1, 'لا تكرار لنورة'; ok('الإرسال: نورة الموجودة أُكملت خاناتها الفارغة ولم يُستبدل سعرها ولم تتكرر')
+    new_rows = [a for a in S if a['id'] != 'S-nora']; print('  أُضيف للموقع:', [(a['full_name'], a['region_slug'], a.get('platform')) for a in new_rows])
+    assert new_rows, 'لم يُضف شيء جديد'; assert all(a['region_slug'] in {r['slug'] for r in dbs('regions')} for a in S)
+    n_before = len(S); pg.click('button:has-text("معاينة الإرسال")'); pg.fill('dialog input[type=email]', 'site@test'); pg.fill('dialog input[type=password]', 'spw'); pg.click('dialog button.pri')
+    expect(pg.locator('.msg.ok', has_text='المعاينة')).to_contain_text('سيُضاف 0', timeout=20000); assert len(dbs('advertisers')) == n_before; ok('إرسال ثانٍ: لا شيء جديد (idempotent)')
+    pg.click('button:has-text("إلغاء")')
 
     # ---- لقطات
     pg.click('nav >> text=المراجعة'); pg.wait_for_timeout(300); pg.screenshot(path='/tmp/e2e-review.png')
