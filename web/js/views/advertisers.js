@@ -3,6 +3,7 @@ import { must } from '../ingest.js';
 import { fetchAll } from '../data.js';
 import { STATUS, STATUS_CLASS, SLOT, NOTE, pl, LOC_KIND, COMP, MISSING, FIELD } from '../labels.js';
 import { recordRow } from './records.js';
+import { approveAll, BULK_REASONS } from '../bulk.js';
 import { completeness } from '../../../src/engine/initial.mjs';
 import { REGIONS } from '../../../src/engine/regions.mjs';
 
@@ -66,13 +67,18 @@ export async function advertiserView(ctx, [id]) {
     const r = await sb.from('advertisers').update({ status: statusSel.value }).eq('id', id);
     if (r.error) { toast(r.error.code === '42501' ? 'الاعتماد والرفض للمراجع أو المالك فقط.' : r.error.message, 6000); statusSel.value = a.status; } else { a.status = statusSel.value; toast('حُدّثت الحالة'); }
   });
+  const bulk = pend.length ? h('button', { class: 'pri', disabled: !ctx.canReview, onclick: async (e) => {
+    e.target.disabled = true; const r = await approveAll(sb, { advertiserId: id }, { markAdvertisers: true });
+    const left = Object.entries(r.left).map(([k, n]) => `${BULK_REASONS[k] ?? k} (${n})`).join('، ');
+    toast(`اعتُمد ${r.approved} من ${r.total}${left ? ` — بقي: ${left}` : ''}${r.advertisersApproved ? ' — والمعلن صار معتمدًا' : ''}`, 9000); setTimeout(() => location.reload(), 1200);
+  } }, `اعتماد كل أدلته (${pend.length})`) : null;
   const nameIn = h('input', { id: 'dn', value: a.display_name });
   const saveName = h('button', { onclick: async () => { const v = nameIn.value.trim(); if (!v) return toast('الاسم مطلوب'); const r = await sb.from('advertisers').update({ display_name: v }).eq('id', id); toast(r.error ? r.error.message : 'حُفظ الاسم'); } }, 'حفظ الاسم');
 
   return h('div', {},
     h('p', {}, h('a', { href: '#/advertisers' }, '→ كل المعلنين')),
     h('h1', {}, a.display_name),
-    h('div', { class: 'card' }, h('div', { class: 'row' }, h('label', { for: 'dn', style: 'margin:0' }, 'الاسم'), nameIn, saveName, h('label', { for: 'st', style: 'margin:0' }, 'الحالة'), statusSel),
+    h('div', { class: 'card' }, h('div', { class: 'row' }, h('label', { for: 'dn', style: 'margin:0' }, 'الاسم'), nameIn, saveName, h('label', { for: 'st', style: 'margin:0' }, 'الحالة'), statusSel, bulk),
       comp.missing.length ? h('div', { class: 'msg warn' }, 'ينقص (من المعتمد): ', comp.missing.map((m) => MISSING[m]).join('، ')) : h('div', { class: 'msg ok' }, 'البيانات الأساسية مكتملة.'),
       names.length > 1 && h('p', { class: 'mut small' }, 'أسماء أخرى: ', names.filter((n) => n.value !== a.display_name).map((n) => n.value).join('، '))),
     sec('الأسعار المعتمدة', h('dl', { class: 'kv' }, h('dt', {}, 'منزلي'), h('dd', {}, slot('home') ? `${fmtNum(slot('home').amount)} ريال` : '—'), h('dt', {}, 'حضوري'), h('dd', {}, slot('onsite') ? `${fmtNum(slot('onsite').amount)} ريال` : '—'),
