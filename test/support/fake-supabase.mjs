@@ -82,6 +82,33 @@ export function startFake({ users = {}, profiles = {}, tables = {} } = {}) {
     if (url.pathname === '/auth/v1/user') { const u = userOf(req); res.writeHead(u ? 200 : 401, { 'content-type': 'application/json' }); return res.end(JSON.stringify(u ? { id: u.id, email: u.email, aud: 'authenticated' } : { msg: 'no' })); }
     if (url.pathname === '/auth/v1/logout') { res.writeHead(204); return res.end(); }
 
+    const rp = /^\/rest\/v1\/rpc\/([a-z_]+)$/.exec(url.pathname);
+    if (rp) {
+      // تقريب مبسّط لدالتي الدمج/التراجع لاختبار الواجهة فقط. المنطق الحقيقي (بما فيه التراجع المطابق تمامًا والحراسة) مُختبر داخل Postgres.
+      if (!userOf(req)) return err(res, '42501', 'permission denied', 401);
+      const b = JSON.parse(body || '{}'); const adv = (id) => tbl('advertisers').find((a) => a.id === id);
+      const out = (status, data) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
+      if (rp[1] === 'merge_advertisers') {
+        const k = adv(b.p_keep), d = adv(b.p_drop);
+        if (!k || !d || k === d) return err(res, 'P0002', 'advertiser not found', 404);
+        if (k.merged_into_id || d.merged_into_id) return err(res, '55000', 'advertiser already merged or deleted', 409);
+        const moved = { records: [] };
+        for (const r of tbl('extraction_records')) if (r.advertiser_id === d.id) { r.advertiser_id = k.id; moved.records.push(r.id); }
+        d.merged_into_id = k.id;
+        const log = { id: crypto.randomUUID(), from_id: d.id, into_id: k.id, moved, merged_at: new Date().toISOString(), undone_at: null }; tbl('merge_log').push(log);
+        for (const c of tbl('duplicate_candidates')) if (c.a_id === [k.id, d.id].sort()[0] && c.b_id === [k.id, d.id].sort()[1]) c.decision = 'merge';
+        return out(200, { log_id: log.id, moved });
+      }
+      if (rp[1] === 'unmerge_advertisers') {
+        const log = tbl('merge_log').find((l) => l.id === b.p_log); if (!log) return err(res, 'P0002', 'merge log not found', 404);
+        if (log.undone_at) return err(res, '55000', 'merge already undone', 409);
+        for (const r of tbl('extraction_records')) if (log.moved.records.includes(r.id)) r.advertiser_id = log.from_id;
+        adv(log.from_id).merged_into_id = null; log.undone_at = new Date().toISOString();
+        for (const c of tbl('duplicate_candidates')) if (c.a_id === [log.from_id, log.into_id].sort()[0] && c.b_id === [log.from_id, log.into_id].sort()[1]) c.decision = 'pending';
+        return out(200, { log_id: log.id });
+      }
+      return err(res, 'PGRST202', 'function not found', 404);
+    }
     const m = /^\/rest\/v1\/([a-z_]+)$/.exec(url.pathname);
     if (!m) { res.writeHead(404); return res.end('nf'); }
     const table = m[1]; const q = url.searchParams; const prefer = req.headers.prefer ?? '';
