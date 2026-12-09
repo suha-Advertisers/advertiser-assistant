@@ -7,16 +7,40 @@ import { completeness } from '../../../src/engine/initial.mjs';
 import { REGIONS } from '../../../src/engine/regions.mjs';
 
 export async function advertisersView(ctx) {
-  const all = (await fetchAll(ctx.sb, 'advertisers', { select: 'id,display_name,status,deleted_at,merged_into_id', order: 'display_name' })).filter((a) => !a.deleted_at && !a.merged_into_id);
-  const st = { q: '', status: '' }; const tbody = h('tbody', {});
+  const [rows, locs] = await Promise.all([
+    fetchAll(ctx.sb, 'advertisers', { select: 'id,display_name,status,deleted_at,merged_into_id', order: 'display_name' }),
+    fetchAll(ctx.sb, 'advertiser_locations', { select: 'id,advertiser_id,kind,region_slug,city' }),
+  ]);
+  const all = rows.filter((a) => !a.deleted_at && !a.merged_into_id);
+  // التصنيف من الأماكن المعتمدة فقط: السكن أولًا ثم التغطية ثم «يقبل العمل في»
+  const ORDER = { residence: 0, coverage: 1, accepts_work: 2 };
+  const byAdv = new Map();
+  for (const l of locs) (byAdv.get(l.advertiser_id) ?? byAdv.set(l.advertiser_id, []).get(l.advertiser_id)).push(l);
+  const place = (id) => [...(byAdv.get(id) ?? [])].sort((x, y) => (ORDER[x.kind] ?? 9) - (ORDER[y.kind] ?? 9))[0] ?? null;
+  const regionOf = (id) => { const p = place(id); return p?.region_slug ?? (p ? 'other' : 'none'); };
+  const cityOf = (id) => place(id)?.city ?? '';
+  const counts = {}; for (const a of all) { const r = regionOf(a.id); counts[r] = (counts[r] ?? 0) + 1; }
+  const st = { q: '', status: '', region: '', city: '' }; const tbody = h('tbody', {}); const total = h('span', { class: 'mut small' });
+  const regionName = (r) => (r === 'none' ? 'غير مصنّف' : r === 'other' ? 'منطقة غير محددة' : REGIONS[r] ?? r);
+  const cities = [...new Set(all.map((a) => cityOf(a.id)).filter(Boolean))].sort((x, y) => x.localeCompare(y, 'ar'));
   const draw = () => { clear(tbody); const q = st.q.trim();
-    const rows = all.filter((a) => (!q || a.display_name.includes(q)) && (!st.status || a.status === st.status)).slice(0, 300);
-    if (!rows.length) tbody.append(h('tr', {}, h('td', { colspan: 2, class: 'empty' }, 'لا نتائج.')));
-    rows.forEach((a) => tbody.append(h('tr', {}, h('td', {}, h('a', { href: `#/advertiser/${a.id}` }, a.display_name)), h('td', {}, h('span', { class: `tag ${STATUS_CLASS[a.status] ?? ''}` }, STATUS[a.status]))))); };
+    const list = all.filter((a) => (!q || a.display_name.includes(q)) && (!st.status || a.status === st.status) && (!st.region || regionOf(a.id) === st.region) && (!st.city || cityOf(a.id) === st.city));
+    total.textContent = `${list.length} من ${all.length}`;
+    if (!list.length) tbody.append(h('tr', {}, h('td', { colspan: 4, class: 'empty' }, 'لا نتائج.')));
+    list.slice(0, 300).forEach((a) => tbody.append(h('tr', {},
+      h('td', {}, h('a', { href: `#/advertiser/${a.id}` }, a.display_name)), h('td', {}, h('span', { class: `tag ${STATUS_CLASS[a.status] ?? ''}` }, STATUS[a.status])),
+      h('td', {}, regionOf(a.id) === 'none' ? h('span', { class: 'mut' }, 'غير مصنّف') : regionName(regionOf(a.id))), h('td', {}, cityOf(a.id) || '—')))); };
+  const chip = (r) => h('button', { class: 'tag', type: 'button', 'aria-pressed': 'false', onclick: (e) => { st.region = st.region === r ? '' : r; regionSel.value = st.region; draw(); } }, `${regionName(r)} (${counts[r]})`);
+  const regionSel = h('select', { id: 'rg', onchange: (e) => { st.region = e.target.value; draw(); } }, h('option', { value: '' }, 'كل المناطق'),
+    [...Object.keys(REGIONS), 'other', 'none'].filter((r) => counts[r]).map((r) => h('option', { value: r }, `${regionName(r)} (${counts[r]})`)));
   const box = h('div', {}, h('h1', {}, `المعلنون (${all.length})`),
+    h('p', { class: 'mut small' }, 'التصنيف حسب المنطقة والمدينة يعتمد على الأماكن المعتمدة في المراجعة فقط؛ من لم يُعتمد له مكان يظهر «غير مصنّف».'),
+    h('div', { class: 'row', style: 'margin-block-end:.5rem' }, Object.keys(counts).sort((x, y) => counts[y] - counts[x]).map(chip)),
     h('div', { class: 'row card' }, h('label', { for: 'q' }, 'بحث بالاسم'), h('input', { id: 'q', type: 'search', oninput: (e) => { st.q = e.target.value; draw(); } }),
-      h('label', { for: 's' }, 'الحالة'), h('select', { id: 's', onchange: (e) => { st.status = e.target.value; draw(); } }, h('option', { value: '' }, 'الكل'), Object.entries(STATUS).map(([k, v]) => h('option', { value: k }, v)))),
-    h('div', { class: 'card table-wrap' }, h('table', {}, h('tbody', {}, tbody))));
+      h('label', { for: 'rg' }, 'المنطقة'), regionSel,
+      h('label', { for: 'ct' }, 'المدينة'), h('select', { id: 'ct', onchange: (e) => { st.city = e.target.value; draw(); } }, h('option', { value: '' }, 'كل المدن'), cities.map((c) => h('option', { value: c }, c))),
+      h('label', { for: 's' }, 'الحالة'), h('select', { id: 's', onchange: (e) => { st.status = e.target.value; draw(); } }, h('option', { value: '' }, 'الكل'), Object.entries(STATUS).map(([k, v]) => h('option', { value: k }, v))), total),
+    h('div', { class: 'card table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['المعلن', 'الحالة', 'المنطقة', 'المدينة'].map((t) => h('th', {}, t)))), tbody)));
   draw(); return box;
 }
 

@@ -21,7 +21,7 @@ export async function settingsView(ctx) {
       return h('tr', {}, h('td', {}, p.display_name ?? p.id.slice(0, 8)),
         h('td', {}, h('select', { 'aria-label': 'الدور', disabled: self, onchange: (e) => upd(p, { role: e.target.value }) }, Object.entries(ROLE).map(([k, v]) => h('option', { value: k, selected: k === p.role }, v)))),
         h('td', {}, h('label', { style: 'margin:0;font-weight:400' }, h('input', { type: 'checkbox', checked: p.is_active, disabled: self, onchange: (e) => upd(p, { is_active: e.target.checked }) }), ' مفعّل')));
-    })))), h('p', { class: 'mut small' }, 'الحسابات الجديدة تُنشأ من لوحة Supabase (Authentication) ثم تظهر هنا بعد تفعيل آلية إنشاء الملف الشخصي (ترحيلة 006 المقترحة).')));
+    })))), h('p', { class: 'mut small' }, 'الحسابات الجديدة تُنشأ من لوحة Supabase (Authentication) ثم تظهر هنا بعد تفعيل آلية إنشاء الملف الشخصي (ترحيلة 007 المقترحة).')));
   }
   return box;
 }

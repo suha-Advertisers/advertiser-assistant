@@ -44,6 +44,6 @@ export function recordRow(ctx, rec, { advName, onChange, showAdvertiser = true }
     showAdvertiser && h('td', {}, h('a', { href: `#/advertiser/${rec.advertiser_id}` }, advName ?? '—')),
     h('td', {}, h('span', { class: 'tag' }, FIELD[rec.field] ?? rec.field)),
     h('td', {}, describeRecord(rec)),
-    h('td', {}, h('div', { class: 'quote' }, rec.quote), h('div', { class: 'mut small' }, [rec.source_ref, fmtDate(rec.source_date)].filter(Boolean).join(' · '))),
+    h('td', {}, rec.value_json?.source === 'ocr' && h('span', { class: 'tag warn', title: 'استُخرج بالتعرّف على النص من صورة: تحقق من الرقم أو الكلمة' }, 'من صورة'), h('div', { class: 'quote' }, rec.quote), h('div', { class: 'mut small' }, [rec.source_ref, fmtDate(rec.source_date)].filter(Boolean).join(' · '))),
     h('td', { class: 'conf' }, `${Math.round(rec.confidence * 100)}%`), acts);
 }
