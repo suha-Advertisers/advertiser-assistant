@@ -30,11 +30,11 @@ export function accountUrl(p) {
   return handle && BUILD_URL[p.platform] ? BUILD_URL[p.platform](handle) : '';
 }
 
-/** data: {advertisers, platforms, contacts, locations, prices} كما في loadExportData. opts: {includeUnapproved, includePhones} */
-export function buildSiteCsv(data, { includeUnapproved = false, includePhones = true } = {}) {
+/** يجمع سجلات «صف لكل حساب» جاهزة للتصدير أو للدفع المباشر. data: {advertisers, platforms, contacts, locations, prices} كما في loadExportData. */
+export function collectSiteRecords(data, { includeUnapproved = false, includePhones = true } = {}) {
   const P = group(data.platforms.filter((p) => !p.deleted_at), 'advertiser_id'), C = group(data.contacts, 'advertiser_id'), L = group(data.locations, 'advertiser_id'), PR = group(data.prices.filter((p) => p.verification === 'approved'), 'advertiser_id');
   const live = data.advertisers.filter((a) => !a.deleted_at && !a.merged_into_id && (includeUnapproved || a.status === 'approved')).sort((x, y) => x.display_name.localeCompare(y.display_name, 'ar'));
-  const rows = []; const report = { advertisers: live.length, exported: 0, rows: 0, skippedNoRegion: [], skippedAccounts: [], withoutAccount: [], withoutPhone: 0, withoutPrice: 0 };
+  const records = []; const report = { advertisers: live.length, exported: 0, rows: 0, skippedNoRegion: [], skippedAccounts: [], withoutAccount: [], withoutPhone: 0, withoutPrice: 0 };
   for (const a of live) {
     const loc = [...(L.get(a.id) ?? [])].filter((l) => SITE_REGION[l.region_slug]).sort((x, y) => (ORDER[x.kind] ?? 9) - (ORDER[y.kind] ?? 9))[0];
     if (!loc) { report.skippedNoRegion.push(a.display_name); continue; }
@@ -50,12 +50,17 @@ export function buildSiteCsv(data, { includeUnapproved = false, includePhones = 
       if (!url) { report.skippedAccounts.push({ name: a.display_name, platform: p.platform, reason: 'بلا رابط ولا معرّف' }); continue; }
       accounts.push({ platform: SITE_PLATFORM[p.platform], username: (p.handle ?? '').replace(/^@/, ''), url, followers: p.followers ?? '' });
     }
-    const common = [a.display_name]; const place = [SITE_REGION[loc.region_slug], loc.city ?? '', loc.neighborhood ?? ''];
     if (!accounts.length) { report.withoutAccount.push(a.display_name); accounts.push({ platform: '', username: '', url: '', followers: '' }); }
-    for (const ac of accounts) rows.push([...common, ac.username, ...place, ac.platform, ac.followers, ac.url, phone, onsite, home]);
+    for (const ac of accounts) records.push({ name: a.display_name, username: ac.username, regionSlug: SITE_REGION[loc.region_slug], city: loc.city ?? '', neighborhood: loc.neighborhood ?? '', platform: ac.platform, followers: ac.followers, url: ac.url, phone, onsite, home });
     report.exported++;
   }
-  report.rows = rows.length;
+  report.rows = records.length;
+  return { records, report };
+}
+
+export function buildSiteCsv(data, opts = {}) {
+  const { records, report } = collectSiteRecords(data, opts);
+  const rows = records.map((r) => [r.name, r.username, r.regionSlug, r.city, r.neighborhood, r.platform, r.followers, r.url, r.phone, r.onsite, r.home]);
   const csv = '\uFEFF' + [SITE_HEADERS, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
   return { csv, report };
 }
