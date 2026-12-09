@@ -58,3 +58,11 @@ export async function loadExportData(sb) {
   }
   return { advertisers: advs, platforms, contacts, locations, prices, offers, referrals, claims, duplicates, missing };
 }
+
+/** عدّادات التكرارات للصفحة الرئيسية: بانتظار القرار، ومعلّقة للدمج (قُرّر دمجها ولم تُدمج)، وكلاهما بين معلنين غير مدموجين */
+export async function duplicateCounts(sb) {
+  const [cands, advs] = await Promise.all([fetchAll(sb, 'duplicate_candidates', { select: 'id,a_id,b_id,decision' }), fetchAll(sb, 'advertisers', { select: 'id,merged_into_id,deleted_at' })]);
+  const dead = new Set(advs.filter((a) => a.merged_into_id || a.deleted_at).map((a) => a.id));
+  const alive = cands.filter((c) => !dead.has(c.a_id) && !dead.has(c.b_id));
+  return { pending: alive.filter((c) => c.decision === 'pending').length, ready: alive.filter((c) => c.decision === 'merge').length };
+}

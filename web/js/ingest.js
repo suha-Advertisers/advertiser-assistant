@@ -173,3 +173,40 @@ export async function ingestExcel(sb, { name, bytes, sheets, size = 50, retry, s
   });
   return { status: r.state, fileId, error: r.error, summary: { advertisers: wb.advertisers.length, records: items.length, reviewItems: queue.length, skipped_sheets: wb.skipped_sheets, unmapped_headers: wb.unmapped_headers } };
 }
+
+// ---------- لقطات الشاشة ----------
+// file_type='pasted': القيد في القاعدة لا يتضمن «image»، والنص المستخرج من صورة هو في الحقيقة نص لُصق من صورة (لا تغيير في المخطط).
+// الصورة الأصلية لا تُرفع ولا تُحفظ: المحفوظ فقط النص (بعد حجب البيانات البنكية) والأدلة المستخرجة.
+export async function ingestScreenshot(sb, { name, bytes, lines: inLines, confByText, advertiserId, newAdvertiserName, size = 50, retry, shouldStop, onProgress }) {
+  const { planScreenshot, redactLines } = await import('./screenshot.js');
+  let lines = redactLines(inLines).lines;                       // حجب ثانٍ دفاعيًا: لا يصل نص بنكي إلى القاعدة مهما كان المستدعي
+  const sha = await sha256Hex(bytes);
+  const prior = await existingFile(sb, sha);
+  if (prior?.state === 'done') return { status: 'already_imported', fileId: prior.id, name: prior.name };
+  if (!advertiserId && !newAdvertiserName?.trim()) throw new Error('اختر معلنًا أو اكتب اسمًا لمعلن جديد');
+  if (!lines.length) return { status: 'empty' };
+
+  const fileId = await detUuid(`${sha}:file`), convId = await detUuid(`${sha}:conv`), runId = await detUuid(`${sha}:run`);
+  const plan = planScreenshot({ lines, sha, confByText });
+  let advId = advertiserId; let created = false;
+  if (!advId) {
+    advId = await detUuid(`${sha}:adv`); created = true;
+    const display = newAdvertiserName.trim();
+    must(await sb.from('advertisers').upsert({ id: advId, display_name: display, status: completeness(plan.records.map((r) => ({ field: r.field, value: r.value }))).status }, { onConflict: 'id', ignoreDuplicates: true }), 'save advertiser');
+    must(await sb.from('advertiser_names').upsert(await nameRows(advId, display, []), { onConflict: 'id', ignoreDuplicates: true }), 'save names');
+  } else {
+    const a = must(await sb.from('advertisers').select('id').eq('id', advId).maybeSingle(), 'advertiser lookup');
+    if (!a) throw new Error('المعلن المختار غير موجود');
+  }
+  must(await sb.from('source_files').upsert({ id: fileId, sha256: sha, name: `صورة: ${name}`, file_type: 'pasted', size_bytes: bytes.byteLength, state: 'queued' }, { onConflict: 'id', ignoreDuplicates: true }), 'save file');
+  must(await sb.from('source_conversations').upsert({ id: convId, file_id: fileId, title: `صورة: ${name}`, owner_hint: newAdvertiserName?.trim() ?? null, owner_advertiser_id: advId, link_status: 'confirmed', is_group: false, message_count: plan.messages.length }, { onConflict: 'id', ignoreDuplicates: true }), 'save conversation');
+  must(await sb.from('extraction_runs').upsert({ id: runId, file_id: fileId, engine_version: `${ENGINE_VERSION}+ocr`, method: 'rules' }, { onConflict: 'id', ignoreDuplicates: true }), 'save run');
+
+  const r = await drive(sb, {
+    fileId, runId, conversationId: convId, size, retry, shouldStop, onProgress,
+    messageRows: plan.messages.map((m) => ({ conversation_id: convId, sent_at: null, sender: null, direction: m.direction, body: m.text, has_attachment: false, fingerprint: m.fingerprint })),
+    recordItems: plan.records,
+    makeRow: (rec, fpToId) => recordRow(rec, { run_id: runId, file_id: fileId, conversation_id: convId, advertiser_id: advId, fpToId, fpToDate: new Map() }),
+  });
+  return { status: r.state, fileId, advertiserId: advId, createdAdvertiser: created, error: r.error, summary: { lines: plan.messages.length, records: plan.records.length } };
+}
