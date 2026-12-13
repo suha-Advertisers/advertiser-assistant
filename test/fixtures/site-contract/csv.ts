@@ -113,7 +113,7 @@ export function normalizePlatform(raw: string): string {
 }
 
 /** اسم المنطقة من اسم الملف: «معلنين_غرب_الرياض (2).csv» ← «غرب الرياض». */
-const FILE_STOP_WORDS = new Set(["معلنين", "معلنون", "المعلنين", "المعلنون", "ملف", "نسخة", "نسخه", "advertisers", "advertiser"]);
+const FILE_STOP_WORDS = new Set(["معلنين", "معلنون", "المعلنين", "المعلنون", "بلوقرز", "بلوقر", "بلوقرات", "البلوقرز", "مدونين", "مؤثرين", "مشاهير", "ملف", "نسخة", "نسخه", "advertisers", "advertiser"]);
 export function areaHintFromFileName(fileName: string): string {
   return fileName
     .replace(/\.[^.]+$/, "")
