@@ -7,6 +7,7 @@ import { parseWorkbook, advertiserToRecords } from '../../src/engine/excel.mjs';
 import { normalizeArabic } from '../../src/engine/normalize.mjs';
 import { redactSensitive } from '../../src/engine/sensitive.mjs';
 import { sha256Hex, detUuid } from './ids.js';
+import { detectArea } from './areas.js';
 
 export const ENGINE_VERSION = 'rules-2026.12';
 // ملف واتساب لا يحمل منطقة زمنية. افتراض معلن: توقيت السعودية.
@@ -148,9 +149,12 @@ export async function ingestExcel(sb, { name, bytes, sheets, size = 50, retry, s
   must(await sb.from('extraction_runs').upsert({ id: runId, file_id: fileId, engine_version: ENGINE_VERSION, method: 'rules' }, { onConflict: 'id', ignoreDuplicates: true }), 'save run');
 
   const items = []; const advRows = []; const names = []; const queue = [];
+  // اسم الملف يحدد منطقة كل من فيه («بلوقرز غرب الرياض» => غرب الرياض). الأعمدة داخل الورقة لا يقرؤها المحرك، فهذا مصدر التصنيف.
+  const area = detectArea(name);
   for (const a of wb.advertisers) {
     const advId = await detUuid(`${sha}:adv:${a.source_ref}`);
     const recs = advertiserToRecords(a).map((r) => ({ ...r, advertiser_id: advId }));
+    if (area) recs.push({ field: 'location', value: { kind: 'residence', region_slug: area.region_slug, city: area.city, neighborhood: null, source: 'filename' }, quote: `اسم الملف: ${name}`, confidence: 0.75, source_ref: a.source_ref, dedupe_key: `xl|${a.source_ref}|filename-location`, advertiser_id: advId });
     const c = completeness(recs);
     advRows.push({ id: advId, display_name: a.name, status: c.status });
     names.push(...await nameRows(advId, a.name, []));
@@ -171,7 +175,7 @@ export async function ingestExcel(sb, { name, bytes, sheets, size = 50, retry, s
     fileId, runId, conversationId: null, size, retry, shouldStop, onProgress, messageRows: [], recordItems: items,
     makeRow: (rec) => recordRow(rec, { run_id: runId, file_id: fileId }),
   });
-  return { status: r.state, fileId, error: r.error, summary: { advertisers: wb.advertisers.length, records: items.length, reviewItems: queue.length, skipped_sheets: wb.skipped_sheets, unmapped_headers: wb.unmapped_headers } };
+  return { status: r.state, fileId, error: r.error, summary: { area: area ? { label: area.label, region_slug: area.region_slug, city: area.city } : null, advertisers: wb.advertisers.length, records: items.length, reviewItems: queue.length, skipped_sheets: wb.skipped_sheets, unmapped_headers: wb.unmapped_headers } };
 }
 
 // ---------- لقطات الشاشة ----------
