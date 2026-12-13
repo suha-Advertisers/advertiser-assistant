@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { buildSiteCsv, SITE_HEADERS, accountUrl } from '../web/js/site-export.js';
 import { parseCsv, parseFollowers, normalizePlatform, toLatinDigits, urlKey } from './fixtures/site-contract/csv.ts';
-import { HEADER_MAP, resolveArea, keyOf, cleanPhone } from './fixtures/site-contract/import-contract.ts';
+import { HEADER_MAP, resolveArea as siteResolve, keyOf, cleanPhone } from './fixtures/site-contract/import-contract.ts';
+const resolveArea = (c, a) => { const r = siteResolve(c, a); return r && { region_slug: r.region_slug, city: r.city }; };   // نقارن المنطقة والمدينة (الحقل fallbackCity يُختبر في ملف آخر)
 
 const AREA = JSON.parse(fs.readFileSync(new URL('./fixtures/site-contract/regions.json', import.meta.url), 'utf8'));
 const adv = (id, name, status = 'approved') => ({ id, display_name: name, status, deleted_at: null, merged_into_id: null });
