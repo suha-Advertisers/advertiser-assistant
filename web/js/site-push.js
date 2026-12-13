@@ -2,10 +2,11 @@
 // سياسة عدم التعارض: لا نكتب فوق أي قيمة موجودة في الموقع أبدًا. الجديد يُضاف، والموجود تُكمَل خاناته الفارغة فقط،
 // وأي اختلاف في قيمة معبّأة يُعرض كتعارض ولا يُطبَّق. المطابقة بنفس مفتاح استيراد الموقع (منصة + رابط الحساب، وإلا المنصة+المعرّف+الاسم).
 import { collectSiteRecords } from './site-export.js';
+import { normalizeAr, OTHER_CITY } from './areas.js';
+export { normalizeAr };
 
 // ---- نسخ حرفية من تطبيع الموقع (src/lib/csv.ts) ويُختبر تطابقها مع نسخته الأصلية
 export const toLatinDigits = (s) => s.replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
-export const normalizeAr = (s) => s.replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').toLowerCase().replace(/\s+/g, ' ').trim().replace(/^منطقه\s+/, '');
 export const urlKey = (u) => u.trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
 export const keyOf = (platform, url, username, name) => (url ? `${platform.toLowerCase()}|${urlKey(url)}` : `${platform.toLowerCase()}|${username.toLowerCase()}|${name.toLowerCase()}`);
 export const PLATFORM_URL_COLUMN = { TikTok: 'tiktok_url', Snapchat: 'snapchat_url', Instagram: 'instagram_url', YouTube: 'youtube_url', X: 'x_url' };
@@ -43,6 +44,7 @@ async function fetchAllSite(sb, table, select) {
 /** سجلات المساعد -> رقع (patch) بصيغة جدول المعلنين عند الموقع. المدينة تُحلّ فقط إن كانت من مدن المنطقة عنده. */
 export function toPatches(records, cities) {
   const cityOf = new Map(cities.map((c) => [`${c.region_slug}|${normalizeAr(c.name_ar)}`, c.name_ar]));
+  const hasOther = (slug) => cityOf.has(`${slug}|${normalizeAr(OTHER_CITY)}`);
   return records.map((r) => {
     const patch = { full_name: r.name, region_slug: r.regionSlug };
     const city = r.city ? cityOf.get(`${r.regionSlug}|${normalizeAr(r.city)}`) : null; if (city) patch.city = city;
@@ -50,7 +52,9 @@ export function toPatches(records, cities) {
     put('username', r.username); put('platform', r.platform); put('followers', r.followers === '' ? '' : Number(r.followers)); put('profile_url', r.url); put('neighborhood', r.neighborhood);
     if (r.onsite !== '') patch.price_attendance = Number(r.onsite); if (r.home !== '') patch.price_home = Number(r.home);
     const col = PLATFORM_URL_COLUMN[r.platform]; if (col && r.url) patch[col] = r.url;
-    return { key: keyOf(r.platform ?? '', r.url ?? '', r.username ?? '', r.name), patch, phone: r.phone || null, name: r.name };
+    // «أخرى»: معلن عُرفت منطقته ولم تُعرف جهته. تُكتب عند الإضافة فقط (لا نملأ بها خانة مدينة فارغة في معلن موجود)، وبشرط وجودها في مدن المنطقة عند الموقع.
+    const insertPatch = !patch.city && hasOther(r.regionSlug) ? { ...patch, city: OTHER_CITY } : patch;
+    return { key: keyOf(r.platform ?? '', r.url ?? '', r.username ?? '', r.name), patch, insertPatch, phone: r.phone || null, name: r.name };
   });
 }
 
@@ -96,7 +100,7 @@ export async function executeSitePush(site, plan, { canPhones = true, onProgress
   const errors = []; const phones = []; let inserted = 0, updated = 0, step = 0; const total = plan.inserts.length + plan.updates.length;
   for (let i = 0; i < plan.inserts.length; i += 100) {
     const chunk = plan.inserts.slice(i, i + 100);
-    const { data, error } = await site.from('advertisers').insert(chunk.map((c) => c.patch)).select('id,platform,profile_url,username,full_name');
+    const { data, error } = await site.from('advertisers').insert(chunk.map((c) => c.insertPatch ?? c.patch)).select('id,platform,profile_url,username,full_name');
     if (error) { errors.push(error.code === '42501' ? 'لا تملك صلاحية إضافة المعلنين في الموقع (advertisers.edit).' : error.message); if (error.code === '42501') break; step += chunk.length; onProgress?.({ step, total }); continue; }
     inserted += data.length;
     for (const r of data) { const it = chunk.find((c) => c.key === keyOf(r.platform ?? '', r.profile_url ?? '', r.username ?? '', r.full_name ?? '')); if (it?.phone) phones.push({ advertiser_id: r.id, phone: it.phone }); }
