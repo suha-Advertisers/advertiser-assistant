@@ -67,8 +67,12 @@ with sync_playwright() as p:
     expect(pg.locator('.card .msg.bad', has_text='ZIP').first).to_be_visible(); ok('ZIP: رسالة واضحة بدل فشل صامت')
 
     # ---- استيراد إكسل
-    pg.set_input_files('#files', {'name': 'معلنين.xlsx', 'mimeType': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'buffer': buf.getvalue()})
+    pg.set_input_files('#files', {'name': 'بلوقرز غرب الرياض.xlsx', 'mimeType': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'buffer': buf.getvalue()})
     expect(pg.locator('.card .msg.ok', has_text='3 معلنًا').first).to_be_visible(timeout=20000); ok('استيراد إكسل: ' + pg.locator('.card .msg.ok', has_text='3 معلنًا').first.inner_text())
+    expect(pg.locator('.card .msg.ok', has_text='صُنّفوا في «غرب الرياض»').first).to_be_visible()
+    fl = [r for r in db('extraction_records') if r['field'] == 'location' and r['value_json'].get('source') == 'filename']
+    assert len(fl) == 3 and all(r['value_json']['region_slug'] == 'riyadh' and r['value_json']['city'] == 'غرب الرياض' and r['status'] == 'pending' for r in fl), fl
+    ok('اسم الملف «بلوقرز غرب الرياض» صنّف المعلنين الثلاثة في غرب الرياض (بانتظار الاعتماد)')
     recs = db('extraction_records'); assert any(r['field'] == 'account' and r['value_json'].get('handle') == 'reem_ad' for r in recs); ok('الرابط المخفي خلف نص الخلية استُخرج في المتصفح')
     pg.wait_for_timeout(800)
     assert len(db('duplicate_candidates')) == 1 and db('duplicate_candidates')[0]['class'] == 'confirmed'; ok('تكرار مؤكد بين ريم وريم (حساب مشترك + اسم)')
@@ -212,6 +216,8 @@ with sync_playwright() as p:
     assert nora['price_home'] == 999, 'السعر الموجود لم يُستبدل'; assert nora['price_attendance'] == 1800 and nora.get('snapchat_url') == 'https://www.snapchat.com/add/noura_ad', nora
     assert len([a for a in S if a['full_name'] == 'نورة']) == 1, 'لا تكرار لنورة'; ok('الإرسال: نورة الموجودة أُكملت خاناتها الفارغة ولم يُستبدل سعرها ولم تتكرر')
     new_rows = [a for a in S if a['id'] != 'S-nora']; print('  أُضيف للموقع:', [(a['full_name'], a['region_slug'], a.get('platform')) for a in new_rows])
+    mona_site = [a for a in S if a['full_name'] == 'منى']; assert mona_site and mona_site[0]['city'] == 'أخرى' and mona_site[0]['region_slug'] == 'riyadh', mona_site; assert nora['city'] is None, 'الموجود عند الموقع لا يُملأ بأخرى'
+    ok('منى (الرياض بلا جهة فرعية) دخلت «أخرى» في الموقع، ونورة الموجودة لم تُمَسّ')
     assert new_rows, 'لم يُضف شيء جديد'; assert all(a['region_slug'] in {r['slug'] for r in dbs('regions')} for a in S)
     n_before = len(S); pg.click('button:has-text("معاينة الإرسال")'); pg.fill('dialog input[type=email]', 'site@test'); pg.fill('dialog input[type=password]', 'spw'); pg.click('dialog button.pri')
     expect(pg.locator('.msg.ok', has_text='المعاينة')).to_contain_text('سيُضاف 0', timeout=20000); assert len(dbs('advertisers')) == n_before; ok('إرسال ثانٍ: لا شيء جديد (idempotent)')
