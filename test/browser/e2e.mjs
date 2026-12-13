@@ -13,7 +13,7 @@ const fake = await startFake({
 // موقع «دليل المعلنين» الوهمي (مشروع Supabase منفصل): مناطق ومدن الموقع الحقيقية + معلنة نورة موجودة مسبقًا بسعر مختلف
 const AREA = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../fixtures/site-contract/regions.json'), 'utf8'));
 const site = await startFake({ users: { 'site@test': { id: '33333333-3333-4333-8333-333333333333', email: 'site@test', password: 'spw' } }, tables: {
-  regions: AREA.regions, cities: AREA.cities, advertiser_phones: [],
+  regions: AREA.regions, cities: [...AREA.cities, ...AREA.regions.map((r) => ({ region_slug: r.slug, name_ar: 'أخرى' }))], advertiser_phones: [],
   advertisers: [{ id: 'S-nora', full_name: 'نورة', username: 'noura_ad', platform: 'Snapchat', profile_url: 'https://snapchat.com/add/noura_ad', region_slug: 'riyadh', city: null, price_home: 999, price_attendance: null, followers: null, deleted_at: null }] } });
 const web = await startStatic({ overrides: { '/web/config.js': `window.APP_CONFIG = { SUPABASE_URL: '${fake.url}', SUPABASE_KEY: 'test' };` } });
 let code = 1;
