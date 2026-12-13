@@ -6,6 +6,7 @@ import { recordRow } from './records.js';
 import { approveAll, BULK_REASONS } from '../bulk.js';
 import { completeness } from '../../../src/engine/initial.mjs';
 import { REGIONS } from '../../../src/engine/regions.mjs';
+import { OTHER_CITY } from '../areas.js';
 
 export async function advertisersView(ctx) {
   const [rows, locs] = await Promise.all([
@@ -30,7 +31,7 @@ export async function advertisersView(ctx) {
     if (!list.length) tbody.append(h('tr', {}, h('td', { colspan: 4, class: 'empty' }, 'لا نتائج.')));
     list.slice(0, 300).forEach((a) => tbody.append(h('tr', {},
       h('td', {}, h('a', { href: `#/advertiser/${a.id}` }, a.display_name)), h('td', {}, h('span', { class: `tag ${STATUS_CLASS[a.status] ?? ''}` }, STATUS[a.status])),
-      h('td', {}, regionOf(a.id) === 'none' ? h('span', { class: 'mut' }, 'غير مصنّف') : regionName(regionOf(a.id))), h('td', {}, cityOf(a.id) || '—')))); };
+      h('td', {}, regionOf(a.id) === 'none' ? h('span', { class: 'mut' }, 'غير مصنّف') : regionName(regionOf(a.id))), h('td', {}, cityOf(a.id) || (['none', 'other'].includes(regionOf(a.id)) ? '—' : OTHER_CITY))))); };
   const chip = (r) => h('button', { class: 'tag', type: 'button', 'aria-pressed': 'false', onclick: (e) => { st.region = st.region === r ? '' : r; regionSel.value = st.region; draw(); } }, `${regionName(r)} (${counts[r]})`);
   const regionSel = h('select', { id: 'rg', onchange: (e) => { st.region = e.target.value; draw(); } }, h('option', { value: '' }, 'كل المناطق'),
     [...Object.keys(REGIONS), 'other', 'none'].filter((r) => counts[r]).map((r) => h('option', { value: r }, `${regionName(r)} (${counts[r]})`)));
