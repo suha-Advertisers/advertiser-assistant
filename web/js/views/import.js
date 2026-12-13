@@ -44,7 +44,7 @@ async function processFile(ctx, file, list, myNames) {
       bar.value = bar.max; status.className = 'msg ok';
       const s = r.summary;
       status.textContent = kind === 'whatsapp' ? `اكتمل: ${s.messages} رسالة، ${s.records} دليلًا بانتظار المراجعة.${s.missing.length ? ' ينقص المعلن: ' + s.missing.join('، ') : ''}${s.dateOrderAmbiguous ? ' تنبيه: ترتيب اليوم/الشهر في التواريخ غير محسوم.' : ''}`
-        : `اكتمل: ${s.advertisers} معلنًا، ${s.records} دليلًا، ${s.reviewItems} ملاحظة للمراجعة.${s.skipped_sheets.length ? ' أوراق متجاهلة: ' + s.skipped_sheets.map((x) => x.sheet).join('، ') : ''}`;
+        : `اكتمل: ${s.advertisers} معلنًا، ${s.records} دليلًا، ${s.reviewItems} ملاحظة للمراجعة. ${s.area ? `صُنّفوا في «${s.area.label}» من اسم الملف (بانتظار اعتمادك، وتكفيك «اعتماد الكل»).` : 'لم تُفهم المنطقة من اسم الملف: سمّه مثل «بلوقرز غرب الرياض» ليُصنَّف تلقائيًا.'}${s.skipped_sheets.length ? ' أوراق متجاهلة: ' + s.skipped_sheets.map((x) => x.sheet).join('، ') : ''}`;
       refreshDuplicates(ctx.sb).then((d) => d.candidates && toast(`رُصدت ${d.candidates} تكرارات محتملة`)).catch(() => {});
     } else { status.className = r.status === 'paused' ? 'msg warn' : 'msg bad'; status.textContent = r.status === 'paused' ? 'متوقف مؤقتًا. أعد رفع الملف نفسه للاستكمال من حيث توقف.' : `انقطع الحفظ (${r.error ?? 'خطأ'}). المحفوظ آمن؛ أعد رفع الملف نفسه للاستكمال.`; }
   } catch (e) { console.error(e); fail(`تعذّرت المعالجة: ${e.message}`); }
