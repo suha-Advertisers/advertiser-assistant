@@ -20,7 +20,7 @@ export async function listPending(sb, { field, minConf, advertiserId } = {}) {
  * يعتمد بالتتابع (الترتيب يهمّ: أول سعر منزلي لمعلن يُعتمد والثاني يُترك لقرارك).
  * markAdvertisers: يضع المعلن «معتمد» إذا لم يبق له دليل معلّق (ولم يكن مرفوضًا).
  */
-export async function approveAll(sb, filter, { markAdvertisers = true, onProgress, shouldStop } = {}) {
+export async function approveAll(sb, filter, { markAdvertisers = true, defaults = {}, onProgress, shouldStop } = {}) {
   const rows = await listPending(sb, filter);
   const ids = [...new Set(rows.map((r) => r.advertiser_id).filter(Boolean))]; const rejected = new Set();
   for (let i = 0; i < ids.length; i += 100) must(await sb.from('advertisers').select('id,status').in('id', ids.slice(i, i + 100)), 'advertisers').forEach((a) => a.status === 'rejected' && rejected.add(a.id));
@@ -29,7 +29,10 @@ export async function approveAll(sb, filter, { markAdvertisers = true, onProgres
     if (shouldStop?.()) { res.stopped = true; break; }
     if (rejected.has(rec.advertiser_id)) { res.left.advertiser_rejected = (res.left.advertiser_rejected ?? 0) + 1; onProgress?.({ i: i + 1, total: rows.length }); continue; }
     try {
-      const r = await approveRecord(sb, rec);
+      const val = rec.value_json ?? {}; const ov = {};
+      if (['account', 'followers'].includes(rec.field) && !val.platform && defaults.platform) ov.platform = defaults.platform;   // اختيار صريح من المراجع في حوار الاعتماد
+      if (rec.field === 'location' && !val.kind && defaults.kind) ov.kind = defaults.kind;
+      const r = await approveRecord(sb, rec, { overrides: ov });
       if (r.ok) { res.approved++; if (rec.advertiser_id) res.touched.add(rec.advertiser_id); }
       else { const why = r.need === 'platform' ? 'need_platform' : r.need === 'kind' ? 'need_kind' : r.conflict ?? r.blocked; res.left[why] = (res.left[why] ?? 0) + 1; }
     } catch (e) {

@@ -4,7 +4,7 @@ import { parseWhatsAppExport } from '../../src/engine/whatsapp.mjs';
 import { extractAll, runJob, newJob, toJobRow } from '../../src/engine/pipeline.mjs';
 import { buildInitialAdvertiser, completeness } from '../../src/engine/initial.mjs';
 import { parseWorkbook, advertiserToRecords } from '../../src/engine/excel.mjs';
-import { normalizeArabic } from '../../src/engine/normalize.mjs';
+import { normalizeArabic, normalizeHandle } from '../../src/engine/normalize.mjs';
 import { redactSensitive } from '../../src/engine/sensitive.mjs';
 import { sha256Hex, detUuid } from './ids.js';
 import { detectArea } from './areas.js';
@@ -187,15 +187,24 @@ export async function ingestScreenshot(sb, { name, bytes, lines: inLines, confBy
   const sha = await sha256Hex(bytes);
   const prior = await existingFile(sb, sha);
   if (prior?.state === 'done') return { status: 'already_imported', fileId: prior.id, name: prior.name };
-  if (!advertiserId && !newAdvertiserName?.trim()) throw new Error('اختر معلنًا أو اكتب اسمًا لمعلن جديد');
   if (!lines.length) return { status: 'empty' };
 
   const fileId = await detUuid(`${sha}:file`), convId = await detUuid(`${sha}:conv`), runId = await detUuid(`${sha}:run`);
   const plan = planScreenshot({ lines, sha, confByText });
-  let advId = advertiserId; let created = false;
+  let advId = advertiserId; let created = false; let display = newAdvertiserName?.trim() || '';
+  if (!advId && !display) {                                      // لا اسم من المستخدم: نستخرج المعلن من الصورة نفسها
+    const acct = plan.records.find((r) => r.field === 'account' && r.value?.handle);
+    if (acct) {
+      const hn = normalizeHandle(acct.value.handle);
+      const hit = hn ? must(await sb.from('advertiser_platforms').select('advertiser_id').eq('handle_norm', hn).is('deleted_at', null), 'handle lookup') : [];
+      const owners = [...new Set(hit.map((x) => x.advertiser_id))];
+      if (owners.length === 1) advId = owners[0];                // المعرّف مسجّل عند معلن واحد: تُضاف الأدلة إليه ولا يُنشأ مكرر
+      else display = `@${acct.value.handle}`;
+    }
+    if (!advId && !display) display = `معلن من صورة (${sha.slice(0, 6)})`;   // لا شيء يدل عليه: سجل أولي «يحتاج استكمال» يسمّيه المراجع
+  }
   if (!advId) {
     advId = await detUuid(`${sha}:adv`); created = true;
-    const display = newAdvertiserName.trim();
     must(await sb.from('advertisers').upsert({ id: advId, display_name: display, status: completeness(plan.records.map((r) => ({ field: r.field, value: r.value }))).status }, { onConflict: 'id', ignoreDuplicates: true }), 'save advertiser');
     must(await sb.from('advertiser_names').upsert(await nameRows(advId, display, []), { onConflict: 'id', ignoreDuplicates: true }), 'save names');
   } else {

@@ -12,7 +12,7 @@ const day = (ts) => (ts ? String(ts).slice(0, 10) : null);
 export async function approveRecord(sb, rec, { overrides = {}, replace = false } = {}) {
   const v = { ...(rec.value_json ?? {}), ...overrides };
   const adv = rec.advertiser_id;
-  const mark = async () => { must(await sb.from('extraction_records').update({ status: 'approved' }).eq('id', rec.id), 'approve'); return { ok: true }; };
+  const mark = async () => { const patch = Object.keys(overrides).length ? { status: 'approved', value_json: { ...(rec.value_json ?? {}), ...overrides, user_edited: true } } : { status: 'approved' }; must(await sb.from('extraction_records').update(patch).eq('id', rec.id), 'approve'); return { ok: true }; };
   if (!adv && ['price', 'account', 'followers', 'contact', 'location', 'compensation', 'referral'].includes(rec.field)) return { blocked: 'no_advertiser' };
 
   switch (rec.field) {

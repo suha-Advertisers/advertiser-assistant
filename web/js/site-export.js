@@ -4,6 +4,7 @@
 // رمز المنطقة عند الموقع (regions.slug). نرسل الرمز لا الاسم: استيراد الموقع يقارن النص بأسماء المدن أولًا، واسم «منطقة مكة المكرمة»
 // يطابق مدينة «مكة المكرمة» فكان سيُنسب كل معلن في جدة إلى مكة. الرمز يُحلّ كمنطقة فقط، والمدينة تبقى في عمودها.
 // الفرق الوحيد عن رموز المساعد: northern_borders هناك northern-borders.
+import { REGIONS } from '../../src/engine/regions.mjs';
 const SITE_REGION = {
   riyadh: 'riyadh', makkah: 'makkah', eastern: 'eastern', madinah: 'madinah', qassim: 'qassim', asir: 'asir', tabuk: 'tabuk', hail: 'hail',
   jazan: 'jazan', najran: 'najran', jouf: 'jouf', northern_borders: 'northern-borders', baha: 'baha',
@@ -63,4 +64,36 @@ export function buildSiteCsv(data, opts = {}) {
   const rows = records.map((r) => [r.name, r.username, r.regionSlug, r.city, r.neighborhood, r.platform, r.followers, r.url, r.phone, r.onsite, r.home]);
   const csv = '\uFEFF' + [SITE_HEADERS, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
   return { csv, report };
+}
+
+// ---------- ملف CSV شامل (صف لكل معلن) للقراءة والمراجعة والاستعمال الداخلي ----------
+// يحوي: الاسم، المنطقة (بالعربية)، المدينة/الجهة (مثل شرق/غرب الرياض)، الحي، الجوال، رابط كل منصة في عمود، المتابعون، سعر الحضور وسعر المنزل، وباقي الأسعار كملاحظات.
+// لا يتخطى معلنًا بلا منطقة أو بلا جوال (الخانة تبقى فارغة). المرفوض لا يُصدَّر أبدًا.
+export const FULL_HEADERS = ['الاسم', 'المنطقة', 'المدينة / الجهة', 'الحي', 'نوع المكان', 'رقم التواصل', 'تيك توك', 'سناب شات', 'إنستغرام', 'يوتيوب', 'إكس', 'روابط/منصات أخرى', 'إجمالي المتابعين', 'سعر الحضور', 'سعر المنزل', 'أسعار أخرى', 'الحالة'];
+const KIND_AR = { residence: 'سكن', coverage: 'تغطية', accepts_work: 'يقبل العمل في' };
+const NOTE_AR = { first_deal: 'أول تعامل', special: 'سعر خاص' };
+const STATUS_AR = { initial: 'أولي', needs_completion: 'يحتاج استكمال', in_review: 'قيد المراجعة', approved: 'معتمد' };
+
+export function buildFullCsv(data, { includeUnapproved = true, includePhones = true } = {}) {
+  const P = group(data.platforms.filter((p) => !p.deleted_at), 'advertiser_id'), C = group(data.contacts, 'advertiser_id'), L = group(data.locations, 'advertiser_id'), PR = group(data.prices.filter((p) => p.verification === 'approved'), 'advertiser_id');
+  const live = data.advertisers.filter((a) => !a.deleted_at && !a.merged_into_id && a.status !== 'rejected' && (includeUnapproved || a.status === 'approved')).sort((x, y) => x.display_name.localeCompare(y.display_name, 'ar'));
+  const report = { exported: 0, withoutRegion: 0, withoutPhone: 0, withoutPrice: 0 };
+  const rows = live.map((a) => {
+    const loc = [...(L.get(a.id) ?? [])].sort((x, y) => (ORDER[x.kind] ?? 9) - (ORDER[y.kind] ?? 9))[0];
+    const phones = [...new Set((C.get(a.id) ?? []).filter((c) => (c.kind ?? 'phone') === 'phone').map((c) => localPhone(c.value_norm)).filter(Boolean))];
+    const byPlat = {}; const other = []; let total = 0;
+    for (const p of P.get(a.id) ?? []) {
+      const url = accountUrl(p) || (p.handle ? `@${p.handle.replace(/^@/, '')}` : '');
+      if (p.followers) total += p.followers;
+      if (SITE_PLATFORM[p.platform]) (byPlat[p.platform] ??= []).push(url); else other.push(`${p.platform ?? ''} ${url}`.trim());
+    }
+    const prices = PR.get(a.id) ?? []; const slot = (s) => prices.find((p) => p.slot === s)?.amount ?? '';
+    const notes = prices.filter((p) => p.slot === 'note').map((p) => `${NOTE_AR[p.note_label] ?? 'ملاحظة'}: ${p.amount}`).join(' | ');
+    if (!loc) report.withoutRegion++; if (!phones.length) report.withoutPhone++; if (slot('home') === '' && slot('onsite') === '') report.withoutPrice++;
+    report.exported++;
+    return [a.display_name, loc?.region_slug ? REGIONS[loc.region_slug] ?? '' : '', loc?.city ?? '', loc?.neighborhood ?? '', loc ? KIND_AR[loc.kind] ?? '' : '',
+      includePhones ? phones.join(' / ') : '', ...['tiktok', 'snapchat', 'instagram', 'youtube', 'x'].map((k) => (byPlat[k] ?? []).join(' ، ')), other.join(' ، '),
+      total || '', slot('onsite'), slot('home'), notes, STATUS_AR[a.status] ?? a.status ?? ''];
+  });
+  return { csv: '\uFEFF' + [FULL_HEADERS, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n', report };
 }
