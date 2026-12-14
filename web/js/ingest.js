@@ -191,28 +191,39 @@ export async function ingestScreenshot(sb, { name, bytes, lines: inLines, confBy
 
   const fileId = await detUuid(`${sha}:file`), convId = await detUuid(`${sha}:conv`), runId = await detUuid(`${sha}:run`);
   const plan = planScreenshot({ lines, sha, confByText });
-  let advId = advertiserId; let created = false; let display = newAdvertiserName?.trim() || '';
-  if (!advId && !display) {                                      // لا اسم من المستخدم: نستخرج المعلن من الصورة نفسها
+  let advId = advertiserId; let created = false; let display = newAdvertiserName?.trim() || ''; let matchedBy = advId ? 'selected' : display ? 'new_name' : null;
+  if (!advId && !display) {                                      // لا اختيار من المستخدم: يحدد النظام المعلن من الصورة نفسها
     const acct = plan.records.find((r) => r.field === 'account' && r.value?.handle);
     if (acct) {
       const hn = normalizeHandle(acct.value.handle);
       const hit = hn ? must(await sb.from('advertiser_platforms').select('advertiser_id').eq('handle_norm', hn).is('deleted_at', null), 'handle lookup') : [];
       const owners = [...new Set(hit.map((x) => x.advertiser_id))];
-      if (owners.length === 1) advId = owners[0];                // المعرّف مسجّل عند معلن واحد: تُضاف الأدلة إليه ولا يُنشأ مكرر
-      else display = `@${acct.value.handle}`;
+      if (owners.length === 1) { advId = owners[0]; matchedBy = 'handle'; }   // المعرّف مسجّل عند معلن واحد: تُضاف الأدلة إليه ولا يُنشأ مكرر
     }
-    if (!advId && !display) display = `معلن من صورة (${sha.slice(0, 6)})`;   // لا شيء يدل عليه: سجل أولي «يحتاج استكمال» يسمّيه المراجع
+    if (!advId) {                                                // لا معرّف معروف: نبحث عن اسم معلن موجود (أو اسمه المستعار) داخل النص
+      const byName = await matchAdvertiserByName(sb, lines);
+      if (byName) { advId = byName; matchedBy = 'name'; }
+    }
+    if (!advId) {
+      if (acct) { display = `@${acct.value.handle}`; matchedBy = 'new_handle'; }
+      else { const g = guessAdvertiserName(lines, plan.records); if (g) { display = g; matchedBy = 'new_guess'; } }
+    }
+    if (!advId && !display) { display = `معلن من صورة (${sha.slice(0, 6)})`; matchedBy = 'new_placeholder'; }   // لا شيء يدل عليه: سجل أولي «يحتاج استكمال» يسمّيه المراجع
   }
+  let skippedKnown = 0;
   if (!advId) {
     advId = await detUuid(`${sha}:adv`); created = true;
     must(await sb.from('advertisers').upsert({ id: advId, display_name: display, status: completeness(plan.records.map((r) => ({ field: r.field, value: r.value }))).status }, { onConflict: 'id', ignoreDuplicates: true }), 'save advertiser');
     must(await sb.from('advertiser_names').upsert(await nameRows(advId, display, []), { onConflict: 'id', ignoreDuplicates: true }), 'save names');
   } else {
-    const a = must(await sb.from('advertisers').select('id').eq('id', advId).maybeSingle(), 'advertiser lookup');
+    const a = must(await sb.from('advertisers').select('id,display_name').eq('id', advId).maybeSingle(), 'advertiser lookup');
     if (!a) throw new Error('المعلن المختار غير موجود');
+    display = a.display_name;
+    const k = await dropKnown(sb, advId, plan.records);          // معلن موجود: لا نكرر ما نعرفه عنه، نُبقي الجديد (وما يختلف عن المعتمد ليقرره المراجع)
+    plan.records = k.records; skippedKnown = k.skipped;
   }
   must(await sb.from('source_files').upsert({ id: fileId, sha256: sha, name: `صورة: ${name}`, file_type: 'pasted', size_bytes: bytes.byteLength, state: 'queued' }, { onConflict: 'id', ignoreDuplicates: true }), 'save file');
-  must(await sb.from('source_conversations').upsert({ id: convId, file_id: fileId, title: `صورة: ${name}`, owner_hint: newAdvertiserName?.trim() ?? null, owner_advertiser_id: advId, link_status: 'confirmed', is_group: false, message_count: plan.messages.length }, { onConflict: 'id', ignoreDuplicates: true }), 'save conversation');
+  must(await sb.from('source_conversations').upsert({ id: convId, file_id: fileId, title: `صورة: ${name}`, owner_hint: display || null, owner_advertiser_id: advId, link_status: matchedBy === 'selected' || matchedBy === 'new_name' ? 'confirmed' : 'probable', is_group: false, message_count: plan.messages.length }, { onConflict: 'id', ignoreDuplicates: true }), 'save conversation');
   must(await sb.from('extraction_runs').upsert({ id: runId, file_id: fileId, engine_version: `${ENGINE_VERSION}+ocr`, method: 'rules' }, { onConflict: 'id', ignoreDuplicates: true }), 'save run');
 
   const r = await drive(sb, {
@@ -221,5 +232,51 @@ export async function ingestScreenshot(sb, { name, bytes, lines: inLines, confBy
     recordItems: plan.records,
     makeRow: (rec, fpToId) => recordRow(rec, { run_id: runId, file_id: fileId, conversation_id: convId, advertiser_id: advId, fpToId, fpToDate: new Map() }),
   });
-  return { status: r.state, fileId, advertiserId: advId, createdAdvertiser: created, error: r.error, summary: { lines: plan.messages.length, records: plan.records.length } };
+  return { status: r.state, fileId, advertiserId: advId, advertiserName: display, matchedBy, createdAdvertiser: created, error: r.error, summary: { lines: plan.messages.length, records: plan.records.length, skippedKnown } };
+}
+
+// ---------- تحديد المعلن تلقائيًا من نص الصورة ----------
+const NAME_STOP = /(?:سعر|ريال|جوال|رقم|اعلان|إعلان|تواصل|حساب|متابع|منزلي|حضوري|مرحبا|هلا|السلام|شكرا|تمام|ابشر|الف|ألف)/;
+/** اسم معلن موجود (أو مستعار) يظهر في النص؛ يُرجَع فقط إن طابق معلنًا واحدًا (غير ذلك: لا تخمين) */
+export async function matchAdvertiserByName(sb, lines) {
+  const hay = ` ${normalizeArabic(lines.join(' \n '))} `;
+  const rows = []; 
+  for (let from = 0; ; from += PAGE) { const b = must(await sb.from('advertiser_names').select('advertiser_id,value_norm').order('id').range(from, from + PAGE - 1), 'names'); rows.push(...b); if (b.length < PAGE) break; }
+  const hits = new Set();
+  for (const r of rows) { const n = r.value_norm; if (n && n.length >= 4 && !n.startsWith('@') && !n.startsWith('معلن من صوره') && hay.includes(n)) hits.add(r.advertiser_id); }
+  if (hits.size !== 1) return null;
+  const id = [...hits][0];
+  const adv = must(await sb.from('advertisers').select('id,deleted_at,merged_into_id').eq('id', id).maybeSingle(), 'advertiser');
+  return adv && !adv.deleted_at && !adv.merged_into_id ? id : null;
+}
+
+/** اسم مرجّح من أول سطر قصير خالٍ من أرقام وكلمات الأسعار (عادة عنوان المحادثة). يُعاد null إن لم يوجد شيء مقنع */
+export function guessAdvertiserName(lines, records = []) {
+  const used = new Set(records.map((r) => r.message_ordinal));
+  for (const [i, t] of lines.slice(0, 4).entries()) {
+    const x = t.trim();
+    if (used.has(i) || x.length < 2 || x.length > 30 || /[\d٠-٩@:/]/.test(x) || NAME_STOP.test(x) || x.split(/\s+/).length > 4) continue;
+    return x;
+  }
+  return null;
+}
+
+/** يحذف من الأدلة ما هو معروف أصلًا عند المعلن (جوال/حساب/متابعون/سعر معتمد مطابق/مكان مطابق) */
+export async function dropKnown(sb, advId, records) {
+  const get = async (table, cols) => must(await sb.from(table).select(cols).eq('advertiser_id', advId), table);
+  const [contacts, plats, prices, locs] = await Promise.all([get('advertiser_contacts', 'value_norm'), get('advertiser_platforms', 'platform,handle_norm,followers,deleted_at'), get('advertiser_prices', 'slot,amount,verification'), get('advertiser_locations', 'region_slug,city')]);
+  const livePlats = plats.filter((p) => !p.deleted_at);
+  const known = (r) => {
+    const v = r.value ?? {};
+    switch (r.field) {
+      case 'contact': return contacts.some((c) => c.value_norm === v.value_norm);
+      case 'account': { const hn = normalizeHandle(v.handle); return !!hn && livePlats.some((p) => p.handle_norm === hn && (!v.platform || p.platform === v.platform)); }
+      case 'followers': return v.count != null && livePlats.some((p) => (!v.platform || p.platform === v.platform) && Number(p.followers) === Number(v.count));
+      case 'price': return ['home', 'onsite'].includes(v.slot) && prices.some((p) => p.verification === 'approved' && p.slot === v.slot && Number(p.amount) === Number(v.amount));
+      case 'location': return !!(v.city || v.region_slug) && locs.some((l) => (v.city ? l.city === v.city : l.region_slug === v.region_slug && !l.city));
+      default: return false;
+    }
+  };
+  const kept = records.filter((r) => !known(r));
+  return { records: kept, skipped: records.length - kept.length };
 }
