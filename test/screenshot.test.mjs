@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startFake, makeClient } from './support/fake-supabase.mjs';
-import { cleanOcrLines, redactLines, planScreenshot } from '../web/js/screenshot.js';
+import { cleanOcrLines, redactLines, planScreenshot, cleanHeaderName, pickHeaderName, profileHeaderBand } from '../web/js/screenshot.js';
 import { ingestScreenshot } from '../web/js/ingest.js';
 
 const L = (text, conf = 90, cx = 0.3) => ({ text, conf, cx });
@@ -95,5 +95,37 @@ test('تلقائي بلا أي دلالة: سجل مؤقت الاسم ولا خ�
   const f = await base(); const sb = await makeClient(f.url);
   const r = await ingestScreenshot(sb, { name: 'q.png', bytes: new Uint8Array([5]), lines: ['جوالي 0551234567'] });
   assert.equal(r.status, 'done'); assert.equal(r.matchedBy, 'new_placeholder'); assert.match(f.db.advertisers[0].display_name, /^معلن من صورة/);
+  await f.close();
+});
+
+test('اسم من عنوان ملف شخصي: تنظيف الفاصل والزخارف، واختيار سطرين متقاربين، وشريط العنوان', () => {
+  assert.equal(cleanHeaderName('تغطيات الشرق | مرخص ض اعلاميا ا ++'), 'تغطيات الشرق مرخص اعلاميا');
+  assert.equal(cleanHeaderName('سارة و نورة 2'), 'سارة و نورة');
+  const hl = [{ text: 'تغطيات الشرق | مرخص', conf: 90, y0: 100, y1: 150 }, { text: 'اعلاميا ++', conf: 91, y0: 160, y1: 210 }, { text: '@oo.jm', conf: 80, y0: 230, y1: 260 }, { text: 'ءء', conf: 90, y0: 600, y1: 640 }];
+  assert.equal(pickHeaderName(hl).name, 'تغطيات الشرق مرخص اعلاميا');
+  assert.equal(pickHeaderName([{ text: 'xx', conf: 90, y0: 1, y1: 2 }]), null);
+  const lines = [{ text: '0 5 ألف 306.5 ألف', conf: 96, y0: 330, y1: 370 }, { text: 'أتابعه متابعين تسجيلات الإعجاب', conf: 89, y0: 380, y1: 410 }];
+  const b = profileHeaderBand({ lines, pageH: 1600 }); assert.ok(b && b.top < 120 && b.bottom < 330 && b.bottom > 300);
+  assert.equal(profileHeaderBand({ lines: [{ text: 'سعر الإعلان 1800', y0: 300, y1: 340 }], pageH: 1600 }), null, 'ليست لقطة ملف شخصي');
+});
+
+test('سطر العنوان يبقى مهما كان «الجانب» المختار', () => {
+  const ls = [{ text: 'تغطيات الشرق مرخص', conf: 90, cx: 0.5, header: true }, { text: 'جوالي 0551234567', conf: 90, cx: 0.8 }];
+  assert.deepEqual(cleanOcrLines(ls, { side: 'left' }).map((l) => l.text), ['تغطيات الشرق مرخص']);
+});
+
+test('تلقائي مع اسم مقروء من العنوان: يُسجَّل معلن جديد بهذا الاسم لا «معلن من صورة»', async () => {
+  const f = await base(); const sb = await makeClient(f.url);
+  const r = await ingestScreenshot(sb, { name: 'p.png', bytes: new Uint8Array([3, 1]), lines: ['تغطيات وتخفيضات شرق الرياض', 'لتغطيات: 0537670744'], detectedName: 'تغطيات الشرق مرخص اعلاميا' });
+  assert.equal(r.createdAdvertiser, true); assert.equal(r.matchedBy, 'new_header'); assert.equal(f.db.advertisers[0].display_name, 'تغطيات الشرق مرخص اعلاميا');
+  await f.close();
+});
+
+test('تلقائي مع اسم مقروء مطابق لمعلن موجود: تُضاف الأدلة إليه ولا يُنشأ مكرر', async () => {
+  const f = await base(); const sb = await makeClient(f.url);
+  await sb.from('advertisers').insert({ id: 'adv-e', display_name: 'تغطيات الشرق مرخص اعلاميا', status: 'in_review' });
+  await sb.from('advertiser_names').insert({ id: 'ne', advertiser_id: 'adv-e', value: 'تغطيات الشرق مرخص اعلاميا', value_norm: 'تغطيات الشرق مرخص اعلاميا', kind: 'primary' });
+  const r = await ingestScreenshot(sb, { name: 'p2.png', bytes: new Uint8Array([3, 2]), lines: ['لتغطيات: 0537670744'], detectedName: 'تغطيات الشرق مرخص اعلاميا' });
+  assert.equal(r.createdAdvertiser, false); assert.equal(r.matchedBy, 'name'); assert.equal(f.db.advertisers.length, 1);
   await f.close();
 });
