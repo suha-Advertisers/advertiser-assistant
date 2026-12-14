@@ -181,7 +181,7 @@ export async function ingestExcel(sb, { name, bytes, sheets, size = 50, retry, s
 // ---------- لقطات الشاشة ----------
 // file_type='pasted': القيد في القاعدة لا يتضمن «image»، والنص المستخرج من صورة هو في الحقيقة نص لُصق من صورة (لا تغيير في المخطط).
 // الصورة الأصلية لا تُرفع ولا تُحفظ: المحفوظ فقط النص (بعد حجب البيانات البنكية) والأدلة المستخرجة.
-export async function ingestScreenshot(sb, { name, bytes, lines: inLines, confByText, advertiserId, newAdvertiserName, size = 50, retry, shouldStop, onProgress }) {
+export async function ingestScreenshot(sb, { name, bytes, lines: inLines, confByText, advertiserId, newAdvertiserName, detectedName, size = 50, retry, shouldStop, onProgress }) {
   const { planScreenshot, redactLines } = await import('./screenshot.js');
   let lines = redactLines(inLines).lines;                       // حجب ثانٍ دفاعيًا: لا يصل نص بنكي إلى القاعدة مهما كان المستدعي
   const sha = await sha256Hex(bytes);
@@ -193,6 +193,7 @@ export async function ingestScreenshot(sb, { name, bytes, lines: inLines, confBy
   const plan = planScreenshot({ lines, sha, confByText });
   let advId = advertiserId; let created = false; let display = newAdvertiserName?.trim() || ''; let matchedBy = advId ? 'selected' : display ? 'new_name' : null;
   if (!advId && !display) {                                      // لا اختيار من المستخدم: يحدد النظام المعلن من الصورة نفسها
+    const hint = String(detectedName ?? '').trim();
     const acct = plan.records.find((r) => r.field === 'account' && r.value?.handle);
     if (acct) {
       const hn = normalizeHandle(acct.value.handle);
@@ -201,11 +202,12 @@ export async function ingestScreenshot(sb, { name, bytes, lines: inLines, confBy
       if (owners.length === 1) { advId = owners[0]; matchedBy = 'handle'; }   // المعرّف مسجّل عند معلن واحد: تُضاف الأدلة إليه ولا يُنشأ مكرر
     }
     if (!advId) {                                                // لا معرّف معروف: نبحث عن اسم معلن موجود (أو اسمه المستعار) داخل النص
-      const byName = await matchAdvertiserByName(sb, lines);
+      const byName = await matchAdvertiserByName(sb, hint ? [hint, ...lines] : lines);
       if (byName) { advId = byName; matchedBy = 'name'; }
     }
     if (!advId) {
-      if (acct) { display = `@${acct.value.handle}`; matchedBy = 'new_handle'; }
+      if (hint) { display = hint; matchedBy = 'new_header'; }       // الاسم المقروء من عنوان الصورة (ملف شخصي)
+      else if (acct) { display = `@${acct.value.handle}`; matchedBy = 'new_handle'; }
       else { const g = guessAdvertiserName(lines, plan.records); if (g) { display = g; matchedBy = 'new_guess'; } }
     }
     if (!advId && !display) { display = `معلن من صورة (${sha.slice(0, 6)})`; matchedBy = 'new_placeholder'; }   // لا شيء يدل عليه: سجل أولي «يحتاج استكمال» يسمّيه المراجع
