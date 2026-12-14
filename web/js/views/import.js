@@ -1,6 +1,6 @@
 import { h, toast } from '../ui.js';
 import { ingestWhatsApp, ingestExcel, ingestScreenshot, must } from '../ingest.js';
-import { ocrImage, cleanOcrLines, redactLines } from '../screenshot.js';
+import { ocrImage, refineProfileHeader, cleanOcrLines, redactLines } from '../screenshot.js';
 import { readXlsx, readCsv } from '../xlsx-io.js';
 import { refreshDuplicates } from '../data.js';
 
@@ -81,26 +81,29 @@ async function shotCard(ctx, file, out, { target, newName, side }) {
   if (target.value === '__new__' && !newAdvertiserName) return fail('اكتب اسم المعلن الجديد، أو اختر «تلقائي».');
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const { lines } = await ocrImage(file, { onProgress: (p) => { bar.value = p; } });
+    const first = await ocrImage(file, { onProgress: (p) => { bar.value = p; } });
+    status.textContent = 'جارٍ قراءة اسم المعلن من عنوان الصورة…';
+    const { lines, headerName } = await refineProfileHeader(file, first);   // لقطة ملف شخصي: يعيد قراءة الاسم بدقة أعلى
     const kept = cleanOcrLines(lines, { side: side.value });
     const red = redactLines(kept.map((l) => l.text));
     const confByText = new Map(kept.map((l) => [l.text, l.conf]));
     if (!red.lines.length) return fail('لم يُقرأ نص مفيد من الصورة. جرّب صورة أوضح أو غيّر «الجانب المقروء».');
+    const nameIn = h('input', { id: 'shot-name-' + Math.random().toString(36).slice(2, 7), value: headerName ?? '', placeholder: 'اسم المعلن (اختياري: يُستخرج من الصورة إن أمكن)', 'aria-label': 'اسم المعلن المقروء من الصورة', style: 'inline-size:100%' });
     const ta = h('textarea', { rows: Math.min(14, red.lines.length + 2), style: 'inline-size:100%', 'aria-label': 'النص المقروء من الصورة', value: red.lines.join('\n') });
     const save = h('button', { class: 'pri', onclick: async () => {
       save.disabled = true; status.className = 'small mut'; status.textContent = 'جارٍ الحفظ…';
       try {
-        const r = await ingestScreenshot(ctx.sb, { name: file.name, bytes, lines: ta.value.split('\n').map((x) => x.trim()).filter(Boolean), confByText, advertiserId, newAdvertiserName, onProgress: () => {} });
+        const r = await ingestScreenshot(ctx.sb, { name: file.name, bytes, lines: ta.value.split('\n').map((x) => x.trim()).filter(Boolean), confByText, advertiserId, newAdvertiserName, detectedName: nameIn.value.trim(), onProgress: () => {} });
         if (r.status === 'already_imported') { status.className = 'msg warn'; status.textContent = 'هذه الصورة مستوردة سابقًا (نفس المحتوى).'; return; }
         if (r.status !== 'done') { status.className = 'msg bad'; status.textContent = `تعذّر الحفظ (${r.error ?? r.status}). أعد المحاولة بنفس الصورة.`; save.disabled = false; return; }
-        const who = r.createdAdvertiser ? `سُجّل معلن جديد «${r.advertiserName}»${r.matchedBy === 'new_placeholder' ? ' (باسم مؤقت: لم يظهر اسمه في الصورة، غيّره من صفحة المعلن)' : r.matchedBy === 'new_guess' ? ' (الاسم مأخوذ من أول سطر في الصورة، تأكد منه)' : ''}` : `أُضيفت إلى المعلن الموجود «${r.advertiserName}»${r.matchedBy === 'handle' ? ' (بمعرّف حسابه)' : r.matchedBy === 'name' ? ' (باسمه في الصورة)' : ''}`;
+        const who = r.createdAdvertiser ? `سُجّل معلن جديد «${r.advertiserName}»${r.matchedBy === 'new_placeholder' ? ' (باسم مؤقت: لم يظهر اسمه في الصورة، غيّره من صفحة المعلن)' : r.matchedBy === 'new_header' ? ' (الاسم مقروء من عنوان الصورة)' : r.matchedBy === 'new_guess' ? ' (الاسم مأخوذ من أول سطر في الصورة، تأكد منه)' : ''}` : `أُضيفت إلى المعلن الموجود «${r.advertiserName}»${r.matchedBy === 'handle' ? ' (بمعرّف حسابه)' : r.matchedBy === 'name' ? ' (باسمه في الصورة)' : ''}`;
         status.className = 'msg ok'; status.textContent = `اكتمل: ${who}. ${r.summary.records} دليلًا جديدًا بانتظار المراجعة${r.summary.skippedKnown ? `، وتُجوهل ${r.summary.skippedKnown} معروفًا عنده أصلًا` : ''}${r.summary.records ? '' : ' (لم يُعثر على معلومة جديدة في هذا النص)'}.`; save.remove(); ta.disabled = true;
       } catch (e) { status.className = 'msg bad'; status.textContent = e.message; save.disabled = false; }
     } }, 'استخراج الأدلة');
     const img = h('img', { alt: 'الصورة المرفوعة', src: URL.createObjectURL(file), style: 'max-inline-size:160px;max-block-size:240px;border-radius:8px;border:1px solid var(--line)', onload: (e) => URL.revokeObjectURL(e.target.src) });
     clear2(card, [h('div', { class: 'row' }, h('b', {}, file.name), h('span', { class: 'mut small' }, `${kept.length} سطرًا مقروءًا`)),
       red.findings.length ? h('div', { class: 'msg warn' }, 'حُجبت بيانات بنكية من النص (وقد يُحجب معها ما يليها من أسطر).') : null,
-      h('div', { class: 'row', style: 'align-items:flex-start' }, img, h('div', { style: 'flex:1;min-inline-size:240px' }, h('label', { for: undefined }, 'راجع النص وصحّح الأخطاء (خصوصًا الأرقام) ثم احفظ'), ta)),
+      h('div', { class: 'row', style: 'align-items:flex-start' }, img, h('div', { style: 'flex:1;min-inline-size:240px' }, advertiserId || newAdvertiserName ? null : [h('label', { for: nameIn.id }, headerName ? 'اسم المعلن (قُرئ من الصورة، صحّحه إن لزم)' : 'اسم المعلن (لم يُقرأ من الصورة، اكتبه أو اتركه ليُسمّى مؤقتًا)'), nameIn], h('label', { for: undefined }, 'راجع النص وصحّح الأخطاء (خصوصًا الأرقام) ثم احفظ'), ta)),
       status, h('div', { class: 'row' }, save)]);
     status.textContent = '';
   } catch (e) { console.error(e); fail(`تعذّرت القراءة: ${e.message}`); }
