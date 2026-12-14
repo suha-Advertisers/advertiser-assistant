@@ -57,21 +57,75 @@ export async function preprocessImage(blob, { targetWidth = 1600, maxScale = 3 }
   return new Promise((res) => c.toBlob(res, 'image/png'));
 }
 
-/** يقرأ صورة ويعيد سطورًا [{text, conf, cx}] حيث cx موضع منتصف السطر نسبةً لعرض الصورة (0=يسار، 1=يمين) */
+async function readBlocks(w, pre) {
+  const r = await w.recognize(pre, {}, { blocks: true });
+  const blocks = r.data.blocks ?? [];
+  const width = Math.max(1, ...blocks.map((b) => b.bbox.x1));
+  const lines = blocks.flatMap((b) => b.paragraphs.flatMap((p) => p.lines.map((l) => ({ text: l.text.trim(), conf: Math.round(l.confidence), cx: (l.bbox.x0 + l.bbox.x1) / 2 / width, y0: l.bbox.y0, y1: l.bbox.y1 }))));
+  return { lines, width };
+}
+
+/** يقرأ صورة ويعيد سطورًا [{text, conf, cx, y0, y1}] حيث cx موضع منتصف السطر نسبةً لعرض الصورة (0=يسار، 1=يمين) وy بكسلات الصورة المهيّأة (pageW/pageH أبعادها) */
 export async function ocrImage(blob, { onProgress } = {}) {
   onProgressRef = onProgress;
   const w = await getWorker();
-  const r = await w.recognize(await preprocessImage(blob), {}, { blocks: true });
-  const blocks = r.data.blocks ?? [];
-  const width = Math.max(1, ...blocks.map((b) => b.bbox.x1));
-  const lines = blocks.flatMap((b) => b.paragraphs.flatMap((p) => p.lines.map((l) => ({ text: l.text.trim(), conf: Math.round(l.confidence), cx: (l.bbox.x0 + l.bbox.x1) / 2 / width }))));
-  return { lines, imageWidth: width };
+  const pre = await preprocessImage(blob);
+  const { lines, width } = await readBlocks(w, pre);
+  const bm = await createImageBitmap(pre); const pageW = bm.width, pageH = bm.height; bm.close?.();
+  return { lines, imageWidth: width, pageW, pageH };
+}
+
+// ---------- عنوان الملف الشخصي (اسم المعلن) ----------
+// القراءة الكاملة للصورة تشوّه الخط الكبير للاسم («تغطيا ت | لشرق»)؛ إعادة قراءة شريط العنوان وحده بعد قصّه وتكبيره تعطي الاسم سليمًا (جُرّب على لقطة ملف تيك توك حقيقية).
+const STATS_LABEL = /(?:متابعين|المتابعون|تسجيلات الإعجاب|تسجيلات الاعجاب|أتابعه|اتابعه)/;
+const AR_CH = /[\u0621-\u064A]/g;
+const HANDLE_LINE = /^@?[A-Za-z0-9._]{3,}$/;
+
+/** شريط العنوان: من تحت شريط الحالة إلى فوق صف أرقام المتابعين. يُعاد null إن لم تكن لقطة ملف شخصي (لا صف «متابعين/أتابعه»). */
+export function profileHeaderBand({ lines, pageH }) {
+  if (!pageH) return null;
+  const label = lines.find((l) => l.y0 != null && STATS_LABEL.test(l.text)); if (!label) return null;
+  const nums = lines.filter((l) => l.y1 != null && l !== label && l.y1 <= label.y0 + 6 && label.y0 - l.y1 < pageH * 0.05 && /\d/.test(l.text)).sort((a, b) => b.y1 - a.y1)[0];
+  const bottom = (nums?.y0 ?? label.y0 - pageH * 0.04) - pageH * 0.005; const top = pageH * 0.06;
+  return bottom - top >= pageH * 0.05 ? { top, bottom } : null;
+}
+
+/** تنظيف اسم مقروء: يُزال الفاصل | والرموز والزخارف التي يقرؤها OCR كـ ++ و ©، ويبقى النص */
+export function cleanHeaderName(t) {
+  const toks = String(t ?? '').replace(/[^\u0621-\u064A\u0660-\u0669A-Za-z0-9\s.]/g, ' ').split(/\s+/).filter(Boolean);
+  // حرف منفرد (عدا «و») أو رقم من خانة/خانتين هو غالبًا زخرفة قرأها OCR حرفًا (✨ تُقرأ «ض» أو «ا»)
+  return toks.filter((x) => !(x.length === 1 && x !== 'و') && !/^\d{1,2}$/.test(x)).join(' ').slice(0, 60);
+}
+
+/** يختار سطور الاسم من قراءة الشريط: أسطر عربية واضحة متقاربة رأسيًا (الاسم قد يلتف على سطرين)، تتوقف عند معرّف الحساب. */
+export function pickHeaderName(lines) {
+  const ok = lines.filter((l) => l.conf >= 60 && (l.text.match(AR_CH) ?? []).length >= 3 && !STATS_LABEL.test(l.text) && !HANDLE_LINE.test(l.text.trim())).sort((a, b) => a.y0 - b.y0);
+  const picked = [];
+  for (const l of ok) { const prev = picked.at(-1); if (prev && l.y0 - prev.y1 > 1.2 * (prev.y1 - prev.y0)) break; if (picked.length < 3) picked.push(l); }
+  const name = cleanHeaderName(picked.map((l) => l.text).join(' '));
+  return (name.match(AR_CH) ?? []).length >= 4 ? { name, lines: picked } : null;
+}
+
+/** لقطة ملف شخصي: يعيد قراءة شريط العنوان ويستبدل به السطور المشوّهة. يعيد {lines, headerName}. أي فشل = القراءة الأصلية كما هي. */
+export async function refineProfileHeader(blob, res) {
+  try {
+    const band = profileHeaderBand(res); if (!band) return { lines: res.lines, headerName: null };
+    const bmp = await createImageBitmap(blob); const sy = bmp.height / res.pageH; const y = Math.round(band.top * sy), h = Math.round((band.bottom - band.top) * sy);
+    const scale = Math.max(1, Math.min(3, 1400 / bmp.width)); const c = document.createElement('canvas'); c.width = Math.round(bmp.width * scale); c.height = Math.round(h * scale);
+    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, y, bmp.width, h, 0, 0, c.width, c.height); bmp.close?.();
+    const crop = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const { lines: hl } = await readBlocks(await getWorker(), await preprocessImage(crop));
+    const picked = pickHeaderName(hl); if (!picked) return { lines: res.lines, headerName: null };
+    const inBand = (l) => l.y0 != null && l.y0 >= band.top - 6 && l.y1 <= band.bottom + 6;
+    const header = picked.lines.map((l) => ({ text: cleanHeaderName(l.text), conf: l.conf, cx: 0.5, header: true })).filter((l) => l.text);
+    return { lines: [...header, ...res.lines.filter((l) => !inBand(l))], headerName: picked.name };
+  } catch (e) { console.warn('profile header pass failed', e); return { lines: res.lines, headerName: null }; }
 }
 
 /** تنظيف: إسقاط الفارغ وسطور الوقت والمشوّش، ثم تصفية الجانب (الرسائل على اليمين/اليسار) */
 export function cleanOcrLines(lines, { side = 'all' } = {}) {
   return lines.filter((l) => l.text && !TIME_ONLY.test(l.text) && l.conf >= MIN_CONF && (/\d/.test(l.text) || l.text.replace(/\s/g, '').length >= 3))
-    .filter((l) => side === 'all' || (side === 'left' ? l.cx < 0.5 : l.cx >= 0.5));
+    .filter((l) => l.header || side === 'all' || (side === 'left' ? l.cx < 0.5 : l.cx >= 0.5));
 }
 
 /** يحجب البيانات البنكية على النص كاملًا (السياق يلزم لكشف الكتلة) ويعيد {lines, findings}. قد ينقص عدد الأسطر عمدًا. */
