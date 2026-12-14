@@ -52,3 +52,18 @@ test('فقدان الصلاحية (42501) يوقف العملية كلها ول�
   const r = await approveAll(sb, {}); assert.equal(r.permission, true); assert.equal(r.stopped, true); assert.equal(r.advertisersApproved, 0);
   await f.close();
 });
+
+test('اعتماد الكل مع منصة ونوع مكان افتراضيين: تُعتمد الحسابات والمتابعون والأماكن بلا منصة/نوع دفعة واحدة', async () => {
+  const { f, sb } = await base();
+  await sb.from('advertisers').insert({ id: 'dflt', display_name: 'سارة', status: 'in_review' });
+  await rec(sb, 'dflt', 'account', { platform: null, handle: 'sara_a' });
+  await rec(sb, 'dflt', 'followers', { platform: null, count: 12000 });
+  await rec(sb, 'dflt', 'location', { kind: null, city: 'جدة', region_slug: 'makkah' });
+  const none = await approveAll(sb, {}, { markAdvertisers: false });
+  assert.equal(none.approved, 0, 'بلا اختيار تبقى معلّقة');
+  const r = await approveAll(sb, {}, { markAdvertisers: false, defaults: { platform: 'tiktok', kind: 'residence' } });
+  assert.equal(r.approved, 3);
+  assert.equal(f.db.advertiser_platforms.find((p) => p.handle_norm === 'sara_a').platform, 'tiktok');
+  assert.equal(f.db.advertiser_locations.find((l) => l.advertiser_id === 'dflt').kind, 'residence');
+  await f.close();
+});

@@ -60,8 +60,40 @@ test('لقطة بنص بنكي: لا يصل شيء إلى الرسائل أو ا
   await f.close();
 });
 
-test('بلا معلن ولا اسم جديد: خطأ واضح ولا يُكتب شيء', async () => {
+test('تلقائي: معرّف حساب مسجّل عند معلن => تُدمج الأدلة عنده ويُتجاهل المعروف', async () => {
   const f = await base(); const sb = await makeClient(f.url);
-  await assert.rejects(() => ingestScreenshot(sb, { name: 'q.png', bytes: new Uint8Array([5]), lines: ['جوالي 0551234567'] }), /اختر معلنًا/);
-  assert.equal(f.db.source_files.length, 0); await f.close();
+  await sb.from('advertisers').insert({ id: 'adv-1', display_name: 'ريم', status: 'approved' });
+  await sb.from('advertiser_platforms').insert({ id: 'p1', advertiser_id: 'adv-1', platform: 'snapchat', handle: 'reem_s', handle_norm: 'reem_s' });
+  await sb.from('advertiser_contacts').insert({ id: 'c1', advertiser_id: 'adv-1', kind: 'phone', value: '966551234567', value_norm: '966551234567' });
+  const r = await ingestScreenshot(sb, { name: 'a.png', bytes: new Uint8Array([4, 4]), lines: ['حسابي @reem_s', 'جوالي 0551234567', 'سعر الإعلان منزلي 1500'] });
+  assert.equal(r.status, 'done'); assert.equal(r.createdAdvertiser, false); assert.equal(r.matchedBy, 'handle'); assert.equal(r.advertiserName, 'ريم');
+  assert.equal(f.db.advertisers.length, 1);
+  assert.ok(r.summary.skippedKnown >= 2, 'الحساب والجوال معروفان');
+  assert.ok(f.db.extraction_records.every((x) => x.advertiser_id === 'adv-1') && f.db.extraction_records.some((x) => x.field === 'price'));
+  assert.ok(!f.db.extraction_records.some((x) => x.field === 'contact'));
+  await f.close();
+});
+
+test('تلقائي: اسم معلن موجود يظهر في النص => يُربط به', async () => {
+  const f = await base(); const sb = await makeClient(f.url);
+  await sb.from('advertisers').insert({ id: 'adv-2', display_name: 'نورة العتيبي', status: 'in_review' });
+  await sb.from('advertiser_names').insert({ id: 'n2', advertiser_id: 'adv-2', value: 'نورة العتيبي', value_norm: 'نوره العتيبي', kind: 'primary' });
+  const r = await ingestScreenshot(sb, { name: 'b.png', bytes: new Uint8Array([6, 6]), lines: ['نورة العتيبي', 'جوالي 0559876543'] });
+  assert.equal(r.matchedBy, 'name'); assert.equal(r.createdAdvertiser, false); assert.equal(f.db.advertisers.length, 1);
+  await f.close();
+});
+
+test('تلقائي: معلن غير معروف => يُسجَّل جديدًا ويُستخرج منه كل شيء (مكان وجوال وسعر)', async () => {
+  const f = await base(); const sb = await makeClient(f.url);
+  const r = await ingestScreenshot(sb, { name: 'c.png', bytes: new Uint8Array([8, 8]), lines: ['هند الشمري', 'ساكنة في الرياض حي الملقا', 'جوالي 0551112233', 'سعر الإعلان حضوري 1800'] });
+  assert.equal(r.status, 'done'); assert.equal(r.createdAdvertiser, true); assert.equal(r.matchedBy, 'new_guess'); assert.equal(r.advertiserName, 'هند الشمري');
+  const fields = new Set(f.db.extraction_records.map((x) => x.field)); for (const k of ['location', 'contact', 'price']) assert.ok(fields.has(k), k);
+  await f.close();
+});
+
+test('تلقائي بلا أي دلالة: سجل مؤقت الاسم ولا خطأ', async () => {
+  const f = await base(); const sb = await makeClient(f.url);
+  const r = await ingestScreenshot(sb, { name: 'q.png', bytes: new Uint8Array([5]), lines: ['جوالي 0551234567'] });
+  assert.equal(r.status, 'done'); assert.equal(r.matchedBy, 'new_placeholder'); assert.match(f.db.advertisers[0].display_name, /^معلن من صورة/);
+  await f.close();
 });
