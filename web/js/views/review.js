@@ -1,7 +1,7 @@
 import { h, clear, toast, ask } from '../ui.js';
 import { approveAll, BULK_REASONS } from '../bulk.js';
 import { must } from '../ingest.js';
-import { FIELD } from '../labels.js';
+import { FIELD, PLATFORM, LOC_KIND } from '../labels.js';
 import { recordRow } from './records.js';
 
 const PAGE = 25;
@@ -14,12 +14,15 @@ export async function reviewView(ctx) {
   async function bulkApprove() {
     const N = st.total ?? 0;
     const ans = await ask({ title: `اعتماد ${N} دليلًا`, body: h('div', {}, h('p', {}, 'يُعتمد كل ما ينطبق عليه التصفية الحالية (النوع والثقة) في كل الصفحات، عدا ما يحتاج قرارك: حساب بلا منصة، مكان بلا نوع، سعر ثانٍ لخانة معتمدة، سعر منتج، معرّف عند معلن آخر. هذه تبقى معلّقة مع بيان سببها.'), h('p', { class: 'mut small' }, 'الأدلة من الصور أقل دقة: ارفع «الثقة من» إن أردت استثناءها. الاعتماد لا يُلغى بزر واحد، فراجع التصفية قبل المتابعة.')),
-      fields: [{ name: 'mark', label: 'عند اكتمال أدلة المعلن', options: [['yes', 'ضعه «معتمدًا» تلقائيًا'], ['no', 'لا تغيّر حالته']] }], ok: 'اعتماد الكل' });
+      fields: [
+        { name: 'platform', label: 'الحسابات والمتابعون بلا منصة محددة: اعتبرها', options: [['', 'اتركها معلّقة (لا أخمّن)'], ...Object.entries(PLATFORM)] },
+        { name: 'kind', label: 'الأماكن بلا نوع: اعتبرها', options: [['', 'اتركها معلّقة (لا أخمّن)'], ...Object.entries(LOC_KIND)] },
+        { name: 'mark', label: 'عند اكتمال أدلة المعلن', options: [['yes', 'ضعه «معتمدًا» تلقائيًا'], ['no', 'لا تغيّر حالته']] }], ok: 'اعتماد الكل' });
     if (!ans) return;
     let stop = false; const bar = h('progress', { max: Math.max(1, N), value: 0 }); const info = h('div', { class: 'small mut' }, 'جارٍ الاعتماد…');
     const stopBtn = h('button', { onclick: () => { stop = true; stopBtn.disabled = true; info.textContent = 'سيتوقف بعد الدليل الحالي…'; } }, 'إيقاف');
     clear(bulkBox).append(h('div', { class: 'card' }, bar, info, stopBtn)); bulkBtn.disabled = true;
-    const r = await approveAll(sb, { field: st.field, minConf: st.minConf }, { markAdvertisers: ans.mark === 'yes', shouldStop: () => stop, onProgress: (p) => { bar.max = p.total; bar.value = p.i; info.textContent = `${p.i} من ${p.total}`; } });
+    const r = await approveAll(sb, { field: st.field, minConf: st.minConf }, { markAdvertisers: ans.mark === 'yes', defaults: { platform: ans.platform || null, kind: ans.kind || null }, shouldStop: () => stop, onProgress: (p) => { bar.max = p.total; bar.value = p.i; info.textContent = `${p.i} من ${p.total}`; } });
     const left = Object.entries(r.left);
     clear(bulkBox).append(h('div', { class: r.failed.length || r.permission ? 'msg bad' : 'msg ok', role: 'status' }, `اعتُمد ${r.approved} من ${r.total}${r.advertisersApproved ? ` — وصار ${r.advertisersApproved} معلنًا «معتمدًا»` : ''}${r.stopped ? ' (توقف قبل الانتهاء)' : ''}.`,
       r.permission ? ' لا تملك صلاحية الاعتماد.' : '', r.failed.length ? ` فشل ${r.failed.length}: ${r.failed[0].error}` : ''),

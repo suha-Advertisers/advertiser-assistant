@@ -56,28 +56,29 @@ async function screenshotSection(ctx) {
   const { sb } = ctx;
   const advs = must(await sb.from('advertisers').select('id,display_name').is('deleted_at', null).is('merged_into_id', null).order('display_name').limit(1000), 'advertisers');
   const files = h('input', { type: 'file', id: 'shots', multiple: true, accept: 'image/png,image/jpeg,image/webp' });
-  const target = h('select', { id: 'shot-target' }, h('option', { value: '' }, '— معلن جديد (اكتب الاسم) —'), advs.map((a) => h('option', { value: a.id }, a.display_name)));
-  const newName = h('input', { id: 'shot-new', placeholder: 'اسم المعلن الجديد' });
+  const target = h('select', { id: 'shot-target' }, h('option', { value: '' }, '— تلقائي: يحدد النظام المعلن من الصورة —'), h('option', { value: '__new__' }, '— معلن جديد (أكتب الاسم) —'), advs.map((a) => h('option', { value: a.id }, a.display_name)));
+  const newName = h('input', { id: 'shot-new', placeholder: 'اسم المعلن الجديد', hidden: true });
   const side = h('select', { id: 'shot-side' }, h('option', { value: 'all' }, 'كل ما في الصورة'), h('option', { value: 'left' }, 'الفقاعات على اليسار فقط'), h('option', { value: 'right' }, 'الفقاعات على اليمين فقط'));
   const out = h('div', {});
-  target.addEventListener('change', () => { newName.hidden = !!target.value; });
+  target.addEventListener('change', () => { newName.hidden = target.value !== '__new__'; });
   files.addEventListener('change', async () => { const list = [...files.files]; files.value = ''; for (const f of list) await shotCard(ctx, f, out, { target, newName, side }); });
   return h('div', { class: 'card' }, h('h2', { style: 'margin-block-start:0' }, 'لقطات الشاشة (صور)'),
     h('p', {}, 'يُقرأ النص من الصورة داخل متصفحك (مجانًا، ولا تُرسل الصورة لأي جهة، ولا تُحفظ). تراجع النص وتصحّحه، ثم تُستخرج الأدلة وتنتظر مراجعتك.'),
     h('div', { class: 'msg warn' }, 'الصورة لا تُعرّفنا بمن كتب كل سطر، فيُعامل النص كأنه من المعلنة. إن كانت الصورة فيها رسائلك أيضًا فاختر «الجانب» الصحيح أو احذف سطورك من النص قبل الحفظ. القراءة من الصور أقل دقة من النص المنسوخ، خصوصًا في الأرقام: راجع الجوال والسعر بعينك.'),
     h('label', { for: 'shots' }, 'اختر صورة أو أكثر'), files,
-    h('label', { for: 'shot-target' }, 'لأي معلن؟'), h('div', { class: 'row' }, target, newName),
+    h('label', { for: 'shot-target' }, 'لأي معلن؟ (اتركه «تلقائي» ليتعرّف عليه النظام)'), h('div', { class: 'row' }, target, newName),
+    h('p', { class: 'mut small' }, 'في الوضع التلقائي: إن وُجد في الصورة حساب أو اسم معلن مسجّل تُدمج المعلومات الجديدة فقط في سجله، وإلا يُسجَّل معلن جديد ويُستخرج منه كل ما أمكن (المنطقة، المدينة، الجوال، السعر، الحسابات…).'),
     h('label', { for: 'shot-side' }, 'الجانب المقروء'), side, out);
 }
 
 async function shotCard(ctx, file, out, { target, newName, side }) {
-  const advertiserId = target.value || null; const newAdvertiserName = newName.value.trim();
+  const advertiserId = target.value && target.value !== '__new__' ? target.value : null; const newAdvertiserName = target.value === '__new__' ? newName.value.trim() : '';
   const status = h('div', { class: 'small mut' }, 'جارٍ قراءة النص من الصورة…'); const bar = h('progress', { max: 1, value: 0 });
   const card = h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', {}, file.name)), bar, status); out.prepend(card);
   const fail = (t) => { clear2(card, [h('b', {}, file.name), h('div', { class: 'msg bad', role: 'alert' }, t)]); };
   if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return fail('نوع الصورة غير مدعوم (PNG أو JPG أو WebP).');
   if (file.size > 15 * 1024 * 1024) return fail('الصورة أكبر من 15 ميغابايت.');
-  if (!advertiserId && !newAdvertiserName) return fail('اختر معلنًا من القائمة أو اكتب اسمًا لمعلن جديد قبل رفع الصورة.');
+  if (target.value === '__new__' && !newAdvertiserName) return fail('اكتب اسم المعلن الجديد، أو اختر «تلقائي».');
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const { lines } = await ocrImage(file, { onProgress: (p) => { bar.value = p; } });
@@ -92,7 +93,8 @@ async function shotCard(ctx, file, out, { target, newName, side }) {
         const r = await ingestScreenshot(ctx.sb, { name: file.name, bytes, lines: ta.value.split('\n').map((x) => x.trim()).filter(Boolean), confByText, advertiserId, newAdvertiserName, onProgress: () => {} });
         if (r.status === 'already_imported') { status.className = 'msg warn'; status.textContent = 'هذه الصورة مستوردة سابقًا (نفس المحتوى).'; return; }
         if (r.status !== 'done') { status.className = 'msg bad'; status.textContent = `تعذّر الحفظ (${r.error ?? r.status}). أعد المحاولة بنفس الصورة.`; save.disabled = false; return; }
-        status.className = 'msg ok'; status.textContent = `اكتمل: ${r.summary.records} دليلًا بانتظار المراجعة${r.summary.records ? '' : ' (لم يُعثر على سعر أو جوال أو حساب أو مكان في هذا النص)'}.`; save.remove(); ta.disabled = true;
+        const who = r.createdAdvertiser ? `سُجّل معلن جديد «${r.advertiserName}»${r.matchedBy === 'new_placeholder' ? ' (باسم مؤقت: لم يظهر اسمه في الصورة، غيّره من صفحة المعلن)' : r.matchedBy === 'new_guess' ? ' (الاسم مأخوذ من أول سطر في الصورة، تأكد منه)' : ''}` : `أُضيفت إلى المعلن الموجود «${r.advertiserName}»${r.matchedBy === 'handle' ? ' (بمعرّف حسابه)' : r.matchedBy === 'name' ? ' (باسمه في الصورة)' : ''}`;
+        status.className = 'msg ok'; status.textContent = `اكتمل: ${who}. ${r.summary.records} دليلًا جديدًا بانتظار المراجعة${r.summary.skippedKnown ? `، وتُجوهل ${r.summary.skippedKnown} معروفًا عنده أصلًا` : ''}${r.summary.records ? '' : ' (لم يُعثر على معلومة جديدة في هذا النص)'}.`; save.remove(); ta.disabled = true;
       } catch (e) { status.className = 'msg bad'; status.textContent = e.message; save.disabled = false; }
     } }, 'استخراج الأدلة');
     const img = h('img', { alt: 'الصورة المرفوعة', src: URL.createObjectURL(file), style: 'max-inline-size:160px;max-block-size:240px;border-radius:8px;border:1px solid var(--line)', onload: (e) => URL.revokeObjectURL(e.target.src) });
