@@ -6,7 +6,41 @@ import { recordRow } from './records.js';
 import { approveAll, BULK_REASONS } from '../bulk.js';
 import { completeness } from '../../../src/engine/initial.mjs';
 import { REGIONS } from '../../../src/engine/regions.mjs';
-import { OTHER_CITY } from '../areas.js';
+import { OTHER_CITY, SITE_CITIES } from '../areas.js';
+import { assignPlace, citiesFor } from '../place.js';
+import { nextIncomplete } from '../next.js';
+
+let saved = null;   // تصفية المعلنين تبقى بعد التعيين (إعادة رسم الصفحة)
+
+/** حوار اختيار المنطقة والمدينة (المدن تتبع المنطقة). يعيد {region_slug, city, kind, overwrite} أو null عند الإلغاء. */
+function placeDialog({ title, note, bulk }) {
+  return new Promise((resolve) => {
+    const rg = h('select', { id: 'pd-rg' }, h('option', { value: '' }, '— اختر المنطقة —'), Object.keys(SITE_CITIES).map((k) => h('option', { value: k }, REGIONS[k] ?? k)));
+    const ct = h('select', { id: 'pd-ct', disabled: true }, h('option', { value: '' }, 'اختر المنطقة أولًا'));
+    rg.addEventListener('change', () => { clear(ct).append(h('option', { value: '' }, rg.value ? `بدون مدينة محددة (تظهر «${OTHER_CITY}»)` : 'اختر المنطقة أولًا'), ...citiesFor(rg.value).map((c) => h('option', { value: c }, c))); ct.disabled = !rg.value; });
+    const kind = h('select', { id: 'pd-kind' }, Object.entries(LOC_KIND).map(([k, v]) => h('option', { value: k }, v)));
+    const ow = h('select', { id: 'pd-ow' }, h('option', { value: bulk ? 'skip' : 'replace' }, bulk ? 'اترك من له مكان من هذا النوع كما هو' : 'استبدل مكانه الحالي'), h('option', { value: bulk ? 'replace' : 'skip' }, bulk ? 'استبدل مكان الجميع' : 'اتركه إن كان له مكان'));
+    const err = h('div', { class: 'msg bad', role: 'alert', hidden: true });
+    const dlg = h('dialog', {}, h('form', { method: 'dialog' }, h('h2', {}, title), note && h('p', { class: 'mut small' }, note),
+      h('label', { for: 'pd-rg' }, 'المنطقة'), rg, h('label', { for: 'pd-ct' }, 'المدينة'), ct, h('label', { for: 'pd-kind' }, 'نوع المكان'), kind, h('label', { for: 'pd-ow' }, 'إن كان له مكان من هذا النوع'), ow, err,
+      h('div', { class: 'row', style: 'margin-block-start:1rem' }, h('button', { class: 'pri', value: 'ok' }, 'تعيين'), h('button', { value: 'cancel', formnovalidate: true }, 'إلغاء'))));
+    dlg.querySelector('button.pri').addEventListener('click', (e) => { if (!rg.value) { e.preventDefault(); err.hidden = false; err.textContent = 'اختر المنطقة أولًا.'; } });
+    dlg.addEventListener('close', () => { const ok = dlg.returnValue === 'ok' && rg.value; const out = ok ? { region_slug: rg.value, city: ct.value || null, kind: kind.value, overwrite: ow.value === 'replace' } : null; dlg.remove(); resolve(out); });
+    document.body.append(dlg); dlg.showModal();
+  });
+}
+
+/** يفتح الحوار ثم ينفّذ التعيين ويعيد رسم الصفحة. */
+async function runAssign(ctx, ids, label, onDone) {
+  const a = await placeDialog({ title: `تعيين المنطقة والمدينة (${label})`, bulk: ids.length > 1, note: ids.length > 1 ? `يُطبَّق على ${ids.length} معلنًا. يُسجَّل المكان معتمدًا مباشرة (قرارك أنت، لا يمر بالمراجعة).` : 'يُسجَّل المكان معتمدًا مباشرة (قرارك أنت).' });
+  if (!a) return;
+  toast('جارٍ التعيين…', 60000);
+  try {
+    const r = await assignPlace(ctx.sb, ids, a);
+    toast(`عُيّن المكان لـ ${r.set} معلنًا${r.skipped ? ` — وتُرك ${r.skipped} لهم مكان من هذا النوع` : ''}`, 6000); onDone?.();
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  } catch (e) { console.error(e); toast(e.code === '42501' ? 'لا تملك صلاحية التعديل.' : `تعذّر التعيين: ${e.message}`, 8000); }
+}
 
 export async function advertisersView(ctx) {
   const [rows, locs] = await Promise.all([
@@ -22,28 +56,52 @@ export async function advertisersView(ctx) {
   const regionOf = (id) => { const p = place(id); return p?.region_slug ?? (p ? 'other' : 'none'); };
   const cityOf = (id) => place(id)?.city ?? '';
   const counts = {}; for (const a of all) { const r = regionOf(a.id); counts[r] = (counts[r] ?? 0) + 1; }
-  const st = { q: '', status: '', region: '', city: '' }; const tbody = h('tbody', {}); const total = h('span', { class: 'mut small' });
+  const st = { q: '', status: '', region: '', city: '', ...(saved ?? {}) }; saved = null;
+  const sel = new Set(); let cur = [];
+  const tbody = h('tbody', {}); const total = h('span', { class: 'mut small' });
   const regionName = (r) => (r === 'none' ? 'غير مصنّف' : r === 'other' ? 'منطقة غير محددة' : REGIONS[r] ?? r);
   const cities = [...new Set(all.map((a) => cityOf(a.id)).filter(Boolean))].sort((x, y) => x.localeCompare(y, 'ar'));
+  const can = !!ctx.canReview; const why = can ? null : 'للمراجع أو المالك فقط';
+  const selInfo = h('span', { class: 'mut small' });
+  const assignSel = h('button', { class: 'pri', type: 'button', disabled: true, title: why, onclick: () => runAssign(ctx, [...sel], `${sel.size} محدد`, () => { saved = { ...st }; }) }, 'تعيين المنطقة والمدينة للمحدد');
+  const allBox = h('input', { type: 'checkbox', 'aria-label': 'تحديد كل المعروض', disabled: !can, onchange: (e) => { cur.forEach((a) => (e.target.checked ? sel.add(a.id) : sel.delete(a.id))); draw(); } });
+  const syncSel = () => { selInfo.textContent = sel.size ? `محدد: ${sel.size}` : ''; assignSel.disabled = !can || !sel.size; assignSel.textContent = sel.size ? `تعيين المنطقة والمدينة للمحدد (${sel.size})` : 'تعيين المنطقة والمدينة للمحدد'; allBox.checked = cur.length > 0 && cur.every((a) => sel.has(a.id)); };
   const draw = () => { clear(tbody); const q = st.q.trim();
-    const list = all.filter((a) => (!q || a.display_name.includes(q)) && (!st.status || a.status === st.status) && (!st.region || regionOf(a.id) === st.region) && (!st.city || cityOf(a.id) === st.city));
-    total.textContent = `${list.length} من ${all.length}`;
-    if (!list.length) tbody.append(h('tr', {}, h('td', { colspan: 4, class: 'empty' }, 'لا نتائج.')));
-    list.slice(0, 300).forEach((a) => tbody.append(h('tr', {},
+    cur = all.filter((a) => (!q || a.display_name.includes(q)) && (!st.status || a.status === st.status) && (!st.region || regionOf(a.id) === st.region) && (!st.city || cityOf(a.id) === st.city));
+    total.textContent = `${cur.length} من ${all.length}`;
+    if (!cur.length) tbody.append(h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'لا نتائج.')));
+    cur.slice(0, 300).forEach((a) => tbody.append(h('tr', {},
+      h('td', {}, h('input', { type: 'checkbox', 'aria-label': `تحديد ${a.display_name}`, disabled: !can, checked: sel.has(a.id), onchange: (e) => { e.target.checked ? sel.add(a.id) : sel.delete(a.id); syncSel(); } })),
       h('td', {}, h('a', { href: `#/advertiser/${a.id}` }, a.display_name)), h('td', {}, h('span', { class: `tag ${STATUS_CLASS[a.status] ?? ''}` }, STATUS[a.status])),
-      h('td', {}, regionOf(a.id) === 'none' ? h('span', { class: 'mut' }, 'غير مصنّف') : regionName(regionOf(a.id))), h('td', {}, cityOf(a.id) || (['none', 'other'].includes(regionOf(a.id)) ? '—' : OTHER_CITY))))); };
-  const chip = (r) => h('button', { class: 'tag', type: 'button', 'aria-pressed': 'false', onclick: (e) => { st.region = st.region === r ? '' : r; regionSel.value = st.region; draw(); } }, `${regionName(r)} (${counts[r]})`);
+      h('td', {}, regionOf(a.id) === 'none' ? h('span', { class: 'mut' }, 'غير مصنّف') : regionName(regionOf(a.id))), h('td', {}, cityOf(a.id) || (['none', 'other'].includes(regionOf(a.id)) ? '—' : OTHER_CITY)),
+      h('td', {}, h('button', { type: 'button', disabled: !can, title: why, onclick: () => runAssign(ctx, [a.id], a.display_name, () => { saved = { ...st }; }) }, 'تعيين'))))); syncSel(); };
+  const chip = (r) => h('button', { class: 'tag', type: 'button', 'aria-pressed': 'false', onclick: () => { st.region = st.region === r ? '' : r; regionSel.value = st.region; draw(); } }, `${regionName(r)} (${counts[r]})`);
   const regionSel = h('select', { id: 'rg', onchange: (e) => { st.region = e.target.value; draw(); } }, h('option', { value: '' }, 'كل المناطق'),
     [...Object.keys(REGIONS), 'other', 'none'].filter((r) => counts[r]).map((r) => h('option', { value: r }, `${regionName(r)} (${counts[r]})`)));
+  const citySel = h('select', { id: 'ct', onchange: (e) => { st.city = e.target.value; draw(); } }, h('option', { value: '' }, 'كل المدن'), cities.map((c) => h('option', { value: c }, c)));
+  const statusSel = h('select', { id: 's', onchange: (e) => { st.status = e.target.value; draw(); } }, h('option', { value: '' }, 'الكل'), Object.entries(STATUS).map(([k, v]) => h('option', { value: k }, v)));
+  const qIn = h('input', { id: 'q', type: 'search', oninput: (e) => { st.q = e.target.value; draw(); } });
+  qIn.value = st.q; regionSel.value = st.region; citySel.value = st.city; statusSel.value = st.status; st.region = regionSel.value; st.city = citySel.value; st.status = statusSel.value;
+  const selectFiltered = h('button', { type: 'button', disabled: !can, title: why, onclick: () => { cur.forEach((a) => sel.add(a.id)); draw(); } }, 'تحديد كل نتائج التصفية');
+  const clearSel = h('button', { type: 'button', onclick: () => { sel.clear(); draw(); } }, 'إلغاء التحديد');
   const box = h('div', {}, h('h1', {}, `المعلنون (${all.length})`),
-    h('p', { class: 'mut small' }, 'التصنيف حسب المنطقة والمدينة يعتمد على الأماكن المعتمدة في المراجعة فقط؛ من لم يُعتمد له مكان يظهر «غير مصنّف».'),
+    h('p', { class: 'mut small' }, 'التصنيف حسب المنطقة والمدينة يعتمد على الأماكن المعتمدة (في المراجعة أو بالتعيين اليدوي)؛ من لم يُعتمد له مكان يظهر «غير مصنّف».'),
     h('div', { class: 'row', style: 'margin-block-end:.5rem' }, Object.keys(counts).sort((x, y) => counts[y] - counts[x]).map(chip)),
-    h('div', { class: 'row card' }, h('label', { for: 'q' }, 'بحث بالاسم'), h('input', { id: 'q', type: 'search', oninput: (e) => { st.q = e.target.value; draw(); } }),
-      h('label', { for: 'rg' }, 'المنطقة'), regionSel,
-      h('label', { for: 'ct' }, 'المدينة'), h('select', { id: 'ct', onchange: (e) => { st.city = e.target.value; draw(); } }, h('option', { value: '' }, 'كل المدن'), cities.map((c) => h('option', { value: c }, c))),
-      h('label', { for: 's' }, 'الحالة'), h('select', { id: 's', onchange: (e) => { st.status = e.target.value; draw(); } }, h('option', { value: '' }, 'الكل'), Object.entries(STATUS).map(([k, v]) => h('option', { value: k }, v))), total),
-    h('div', { class: 'card table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['المعلن', 'الحالة', 'المنطقة', 'المدينة'].map((t) => h('th', {}, t)))), tbody)));
+    h('div', { class: 'row card' }, h('label', { for: 'q' }, 'بحث بالاسم'), qIn, h('label', { for: 'rg' }, 'المنطقة'), regionSel, h('label', { for: 'ct' }, 'المدينة'), citySel, h('label', { for: 's' }, 'الحالة'), statusSel, total),
+    h('div', { class: 'row card' }, h('b', {}, 'تعيين المنطقة والمدينة:'), h('span', { class: 'mut small' }, 'لمعلن واحد من زر «تعيين» في صفّه، أو لعدة معلنين بتحديدهم هنا (يمكنك تصفيتهم أولًا ثم «تحديد كل نتائج التصفية»).'), selectFiltered, clearSel, assignSel, selInfo),
+    h('div', { class: 'card table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, [allBox, ...['المعلن', 'الحالة', 'المنطقة', 'المدينة', ''].map((t) => t)].map((t) => h('th', {}, t)))), tbody)));
   draw(); return box;
+}
+
+const AUTO_KEY = 'auto-next';
+const autoNext = () => { try { return localStorage.getItem(AUTO_KEY) !== '0'; } catch { return true; } };
+
+/** ينتقل إلى المعلن التالي الذي يحتاج استكمالًا (بترتيب قائمة المعلنين)، وإن لم يوجد يعود للقائمة. */
+async function goNext(ctx, id) {
+  const rows = await fetchAll(ctx.sb, 'advertisers', { select: 'id,status,deleted_at,merged_into_id', order: 'display_name' });
+  const nextId = nextIncomplete(rows.filter((a) => !a.deleted_at && !a.merged_into_id), id);
+  if (!nextId) { toast('لا يوجد معلن آخر يحتاج استكمالًا', 5000); location.hash = '#/advertisers'; return; }
+  location.hash = `#/advertiser/${nextId}`;
 }
 
 const sec = (title, kids) => h('div', { class: 'card' }, h('h2', { style: 'margin-block-start:0' }, title), kids);
@@ -66,13 +124,16 @@ export async function advertiserView(ctx, [id]) {
   const statusSel = h('select', { id: 'st', disabled: !ctx.canReview && ['approved', 'rejected'].includes(a.status) }, Object.entries(STATUS).map(([k, v]) => h('option', { value: k, selected: k === a.status }, v)));
   statusSel.addEventListener('change', async () => {
     const r = await sb.from('advertisers').update({ status: statusSel.value }).eq('id', id);
-    if (r.error) { toast(r.error.code === '42501' ? 'الاعتماد والرفض للمراجع أو المالك فقط.' : r.error.message, 6000); statusSel.value = a.status; } else { a.status = statusSel.value; toast('حُدّثت الحالة'); }
+    if (r.error) { toast(r.error.code === '42501' ? 'الاعتماد والرفض للمراجع أو المالك فقط.' : r.error.message, 6000); statusSel.value = a.status; } else { a.status = statusSel.value; toast('حُدّثت الحالة'); if (['approved', 'rejected'].includes(a.status) && autoNext()) await goNext(ctx, id); }
   });
   const bulk = pend.length ? h('button', { class: 'pri', disabled: !ctx.canReview, onclick: async (e) => {
     e.target.disabled = true; const r = await approveAll(sb, { advertiserId: id }, { markAdvertisers: true });
     const left = Object.entries(r.left).map(([k, n]) => `${BULK_REASONS[k] ?? k} (${n})`).join('، ');
-    toast(`اعتُمد ${r.approved} من ${r.total}${left ? ` — بقي: ${left}` : ''}${r.advertisersApproved ? ' — والمعلن صار معتمدًا' : ''}`, 9000); setTimeout(() => location.reload(), 1200);
+    toast(`اعتُمد ${r.approved} من ${r.total}${left ? ` — بقي: ${left}` : ''}${r.advertisersApproved ? ' — والمعلن صار معتمدًا' : ''}`, 9000);
+    if (r.advertisersApproved && autoNext()) await goNext(ctx, id); else setTimeout(() => location.reload(), 1200);
   } }, `اعتماد كل أدلته (${pend.length})`) : null;
+  const nextBtn = h('button', { type: 'button', onclick: () => goNext(ctx, id) }, 'التالي المحتاج استكمالًا ←');
+  const autoChk = h('input', { type: 'checkbox', id: 'auto-next', checked: autoNext(), onchange: (e) => { try { localStorage.setItem(AUTO_KEY, e.target.checked ? '1' : '0'); } catch { /* تخزين محجوب: يبقى الافتراضي */ } } });
   const nameIn = h('input', { id: 'dn', value: a.display_name });
   const saveName = h('button', { onclick: async () => { const v = nameIn.value.trim(); if (!v) return toast('الاسم مطلوب'); const r = await sb.from('advertisers').update({ display_name: v }).eq('id', id); toast(r.error ? r.error.message : 'حُفظ الاسم'); } }, 'حفظ الاسم');
 
@@ -80,13 +141,14 @@ export async function advertiserView(ctx, [id]) {
     h('p', {}, h('a', { href: '#/advertisers' }, '→ كل المعلنين')),
     h('h1', {}, a.display_name),
     h('div', { class: 'card' }, h('div', { class: 'row' }, h('label', { for: 'dn', style: 'margin:0' }, 'الاسم'), nameIn, saveName, h('label', { for: 'st', style: 'margin:0' }, 'الحالة'), statusSel, bulk),
+      h('div', { class: 'row', style: 'margin-block-start:.5rem' }, nextBtn, h('label', { for: 'auto-next', style: 'margin:0', class: 'small' }, autoChk, ' بعد الاعتماد أو الرفض: انتقل تلقائيًا للتالي المحتاج استكمالًا')),
       comp.missing.length ? h('div', { class: 'msg warn' }, 'ينقص (من المعتمد): ', comp.missing.map((m) => MISSING[m]).join('، ')) : h('div', { class: 'msg ok' }, 'البيانات الأساسية مكتملة.'),
       names.length > 1 && h('p', { class: 'mut small' }, 'أسماء أخرى: ', names.filter((n) => n.value !== a.display_name).map((n) => n.value).join('، '))),
     sec('الأسعار المعتمدة', h('dl', { class: 'kv' }, h('dt', {}, 'منزلي'), h('dd', {}, slot('home') ? `${fmtNum(slot('home').amount)} ريال` : '—'), h('dt', {}, 'حضوري'), h('dd', {}, slot('onsite') ? `${fmtNum(slot('onsite').amount)} ريال` : '—'),
       approvedPrices.filter((p) => p.slot === 'note').map((p) => [h('dt', {}, NOTE[p.note_label] ?? 'ملاحظة سعر'), h('dd', {}, `${fmtNum(p.amount)} ريال`)]))),
     sec('الحسابات', plats.length ? h('ul', {}, plats.map((p) => h('li', {}, `${pl(p.platform)} ${p.handle ? '@' + p.handle : '(رابط بلا معرّف)'}`, p.followers != null && ` — ${fmtNum(p.followers)} متابع`))) : none()),
     sec('الجوال', contacts.length ? h('ul', { dir: 'ltr', style: 'text-align:right' }, contacts.map((c) => h('li', {}, c.value_norm))) : none()),
-    sec('الأماكن', locs.length ? h('ul', {}, locs.map((l) => h('li', {}, [LOC_KIND[l.kind], l.city ?? REGIONS[l.region_slug], l.neighborhood && `حي ${l.neighborhood}`].filter(Boolean).join(' — ')))) : none()),
+    sec('الأماكن', [locs.length ? h('ul', {}, locs.map((l) => h('li', {}, [LOC_KIND[l.kind], l.city ?? REGIONS[l.region_slug], l.neighborhood && `حي ${l.neighborhood}`].filter(Boolean).join(' — ')))) : none(), h('button', { type: 'button', disabled: !ctx.canReview, title: ctx.canReview ? null : 'للمراجع أو المالك فقط', onclick: () => runAssign(ctx, [id], a.display_name) }, 'تعيين المنطقة والمدينة')]),
     (offers.length || refs.length) && sec('التعاون والترشيحات', [offers.length ? h('p', {}, 'نوع التعاون: ', [...new Set(offers.map((o) => COMP[o.compensation_type]))].join('، ')) : null, refs.length ? h('ul', {}, refs.map((r) => h('li', {}, `${r.name_raw ?? 'بلا اسم'}${r.handle ? ' @' + r.handle : ''}`))) : null]),
     sec(`أدلة بانتظار المراجعة (${pend.length})`, pend.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('tbody', {}, pend.map((r) => recordRow(ctx, r, { showAdvertiser: false, onChange: () => location.reload() }))))) : none('لا أدلة معلّقة.')));
 }
