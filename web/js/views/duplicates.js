@@ -38,8 +38,10 @@ export async function duplicatesView(ctx) {
     clear(tabs).append(...TABS.map(([k, t]) => h('button', { class: st.tab === k ? 'pri' : '', role: 'tab', 'aria-selected': String(st.tab === k), onclick: () => { st.tab = k; render(); } }, `${t} (${data.counts[k]})`)));
     clear(body);
     if (st.tab === 'pending') {
-      body.append(h('div', { class: 'msg warn' }, 'النظام يقترح فقط ولا يدمج من تلقائه. اختر «دمج الآن» أو «إبقاؤهما منفصلين»، أو «تعليم للدمج» لتأجيل التنفيذ.'),
-        table(data.pending, (c) => [h('button', { class: 'pri', disabled: !canR, onclick: guard(() => doMerge(c)) }, 'دمج الآن'), h('button', { disabled: !canR, onclick: guard(() => setDecision(c, 'keep_separate')) }, 'إبقاؤهما منفصلين'), h('button', { disabled: !canR, onclick: guard(() => setDecision(c, 'merge')) }, 'تعليم للدمج')], 'لا تكرارات بانتظار القرار.'));
+      const nConf = data.pending.filter((c) => c.class === 'confirmed').length;
+      body.append(h('div', { class: 'msg warn' }, 'النظام يقترح فقط ولا يدمج من تلقائه. ادمج الكل دفعة واحدة، أو قرّر زوجًا زوجًا: «دمج الآن» أو «إبقاؤهما منفصلين».'),
+        data.pending.length ? h('div', { class: 'row' }, h('button', { class: 'pri', disabled: !canR, title: canR ? null : 'للمراجع أو المالك فقط', onclick: mergeAllPending }, `دمج الكل (${data.pending.length})`), h('span', { class: 'mut small' }, `منها ${nConf} مؤكدة و${data.pending.length - nConf} محتملة`)) : null,
+        table(data.pending, (c) => [h('button', { class: 'pri', disabled: !canR, onclick: guard(() => doMerge(c)) }, 'دمج الآن'), h('button', { disabled: !canR, onclick: guard(() => setDecision(c, 'keep_separate')) }, 'إبقاؤهما منفصلين')], 'لا تكرارات بانتظار القرار.'));
     } else if (st.tab === 'ready') {
       body.append(h('div', { class: 'msg warn' }, 'هذه الأزواج قررتِ أنها مكرَّرة لكنها لم تُدمج بعد: ما زال كل معلن ظاهرًا في «المعلنون». «دمج الآن» ينفّذ الدمج فعليًا وهو قابل للتراجع من تبويب «تم دمجها».'),
         data.ready.length ? h('div', { class: 'row' }, h('button', { class: 'pri', disabled: !canR, onclick: mergeAll }, `دمج الكل (${data.ready.length})`)) : null,
@@ -71,14 +73,28 @@ export async function duplicatesView(ctx) {
     await mergePair(sb, keep, drop); toast('تم الدمج');
   }
 
-  async function mergeAll() {
-    const pairs = data.ready.map((c) => ({ id: c.id, a_id: c.a_id, b_id: c.b_id }));
-    const ans = await ask({ title: `دمج ${pairs.length} زوجًا`, body: 'يُبقي النظام في كل زوج المعلن الأكثر اعتمادًا وأدلة (ثم الأقدم) ويدمج الآخر فيه. كل دمج قابل للتراجع من «تم دمجها». هل تتابعين؟', ok: 'دمج الكل' });
-    if (!ans) return;
+  /** ينفّذ دمج مجموعة أزواج بالتتابع مع شريط تقدم؛ كل دمج قابل للتراجع من «تم دمجها». */
+  async function runMerge(cands) {
+    const pairs = cands.map((c) => ({ id: c.id, a_id: c.a_id, b_id: c.b_id }));
     const prog = h('progress', { max: pairs.length, value: 0 }); body.prepend(prog);
     const r = await mergeMany(sb, pairs, { mergedMap: data.merged, pick, onProgress: (p) => { prog.value = p.i; } });
     toast(`تم دمج ${r.done.length}${r.skipped.length ? `، وتخطّي ${r.skipped.length} (دُمجت سلسلتها)` : ''}${r.failed.length ? `، وفشل ${r.failed.length}: ${r.failed[0].error}` : ''}`, 9000);
     await refresh();
+  }
+
+  async function mergeAll() {
+    const ans = await ask({ title: `دمج ${data.ready.length} زوجًا`, body: 'يُبقي النظام في كل زوج المعلن الأكثر اعتمادًا وأدلة (ثم الأقدم) ويدمج الآخر فيه. كل دمج قابل للتراجع من «تم دمجها». هل تتابع؟', ok: 'دمج الكل' });
+    if (ans) await runMerge(data.ready);
+  }
+
+  async function mergeAllPending() {
+    const conf = data.pending.filter((c) => c.class === 'confirmed'), all = data.pending;
+    const ans = await ask({ title: 'دمج الكل', body: 'يُبقي النظام في كل زوج المعلن الأكثر اعتمادًا وأدلة (ثم الأقدم) ويدمج الآخر فيه، وتنتقل أدلته وأسعاره وحساباته إلى المُبقى. كل دمج قابل للتراجع من «تم دمجها». انتبه: «المحتملة» قد تكون لأشخاص مختلفين (مثل جوال مشترك لوكالة)، لذلك الأسلم دمج المؤكدة فقط.',
+      fields: [{ name: 'scope', label: 'ما الذي يُدمج؟', options: [['confirmed', `المؤكدة فقط (${conf.length}) — الموصى به`], ['all', `الكل: المؤكدة والمحتملة (${all.length})`]] }], ok: 'دمج' });
+    if (!ans) return;
+    const list = ans.scope === 'all' ? all : conf;
+    if (!list.length) return toast('لا أزواج مؤكدة للدمج.');
+    await runMerge(list);
   }
 
   async function refresh() { await load(); render(); }
