@@ -5,7 +5,8 @@ import { redactSensitive } from '../../src/engine/sensitive.mjs';
 
 const OCR_BASE = new URL('../vendor/ocr/', import.meta.url).href;
 const TIME_ONLY = /^[\s\d٠-٩:٫.،,]*\s*[صم]?\s*$/;          // «9:06 م» أو ما يشبهه (يقرؤه OCR أحيانًا «6م»)
-const MIN_CONF = 35;                                          // سطر ثقته أقل من هذا يُهمل
+const MIN_CONF = 55;                                          // سطر ثقته أقل من هذا يُهمل (ما دون ذلك طلاسم غالبًا: 24–49% في الصور الرديئة)
+const SOFT_CONF = 75;                                         // بين الحدين: يُهمل إن بدا مشوّشًا (رموز/حروف مفردة/تكرار حرف)
 const MIN_OK_WIDTH = 900;                                     // أصغر عرض نقرأ منه بلا تكبير
 const OCR_FACTOR = 0.9;                                       // سقف: ما يأتي من صورة أقل يقينًا من نص منسوخ
 
@@ -122,9 +123,23 @@ export async function refineProfileHeader(blob, res) {
   } catch (e) { console.warn('profile header pass failed', e); return { lines: res.lines, headerName: null }; }
 }
 
-/** تنظيف: إسقاط الفارغ وسطور الوقت والمشوّش، ثم تصفية الجانب (الرسائل على اليمين/اليسار) */
+/** هل يبدو السطر طلاسم؟ (حروف مفردة كثيرة، تكرار حرف 3+ مرات، رموز كثيرة، أو لا كلمة بـ3 حروف فأكثر) */
+export function looksGarbled(text) {
+  const t = String(text ?? '').trim(); if (!t) return true;
+  const letters = (t.match(/[\u0621-\u064A\u066E-\u06D3A-Za-z]/g) ?? []).length;
+  const digits = (t.match(/[\d\u0660-\u0669]/g) ?? []).length;
+  const symbols = t.replace(/[\s\u0621-\u064A\u066E-\u06D3A-Za-z\d\u0660-\u0669.,:،؛؟?!@#_\-\/%()]/g, '').length;
+  if (symbols / t.length > 0.12) return true;
+  if (letters === 0) return digits === 0;                          // أرقام فقط تبقى (مبلغ/جوال)، الرموز وحدها طلاسم
+  const toks = t.split(/\s+/).filter((x) => /[\u0621-\u064A\u066E-\u06D3A-Za-z]/.test(x));
+  if (/([\u0621-\u064A])\1{2,}/.test(t)) return true;             // «بمجدووواة»
+  if (toks.length >= 4 && toks.filter((x) => x.replace(/[^\u0621-\u064A\u066E-\u06D3A-Za-z]/g, '').length <= 2).length / toks.length >= 0.6) return true;
+  return !toks.some((x) => x.replace(/[^\u0621-\u064A\u066E-\u06D3A-Za-z]/g, '').length >= 3) && digits === 0;
+}
+
+/** تنظيف: إسقاط الفارغ وسطور الوقت والطلاسم (ثقة منخفضة، أو متوسطة ومشوّشة)، ثم تصفية الجانب (الرسائل على اليمين/اليسار) */
 export function cleanOcrLines(lines, { side = 'all' } = {}) {
-  return lines.filter((l) => l.text && !TIME_ONLY.test(l.text) && l.conf >= MIN_CONF && (/\d/.test(l.text) || l.text.replace(/\s/g, '').length >= 3))
+  return lines.filter((l) => l.text && !TIME_ONLY.test(l.text) && l.conf >= MIN_CONF && (l.conf >= SOFT_CONF || l.header || !looksGarbled(l.text)) && (/\d/.test(l.text) || l.text.replace(/\s/g, '').length >= 3))
     .filter((l) => l.header || side === 'all' || (side === 'left' ? l.cx < 0.5 : l.cx >= 0.5));
 }
 
