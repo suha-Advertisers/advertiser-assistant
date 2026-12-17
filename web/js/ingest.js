@@ -8,6 +8,7 @@ import { normalizeArabic, normalizeHandle } from '../../src/engine/normalize.mjs
 import { redactSensitive } from '../../src/engine/sensitive.mjs';
 import { sha256Hex, detUuid } from './ids.js';
 import { detectArea } from './areas.js';
+import { looksGarbled } from './screenshot.js';
 
 export const ENGINE_VERSION = 'rules-2026.12';
 // ملف واتساب لا يحمل منطقة زمنية. افتراض معلن: توقيت السعودية.
@@ -210,7 +211,10 @@ export async function ingestScreenshot(sb, { name, bytes, lines: inLines, confBy
       else if (acct) { display = `@${acct.value.handle}`; matchedBy = 'new_handle'; }
       else { const g = guessAdvertiserName(lines, plan.records); if (g) { display = g; matchedBy = 'new_guess'; } }
     }
-    if (!advId && !display) { display = `معلن من صورة (${sha.slice(0, 6)})`; matchedBy = 'new_placeholder'; }   // لا شيء يدل عليه: سجل أولي «يحتاج استكمال» يسمّيه المراجع
+    if (!advId && !display) {
+      if (!plan.records.length) return { status: 'empty', fileId: null, advertiserId: null, advertiserName: '', matchedBy: null, createdAdvertiser: false, summary: { lines: plan.messages.length, records: 0, skippedKnown: 0 } };   // لا اسم ولا معلومة موثوقة: لا يُنشأ معلن فارغ
+      display = `معلن من صورة (${sha.slice(0, 6)})`; matchedBy = 'new_placeholder';
+    }   // لا شيء يدل عليه: سجل أولي «يحتاج استكمال» يسمّيه المراجع
   }
   let skippedKnown = 0;
   if (!advId) {
@@ -257,7 +261,8 @@ export function guessAdvertiserName(lines, records = []) {
   const used = new Set(records.map((r) => r.message_ordinal));
   for (const [i, t] of lines.slice(0, 4).entries()) {
     const x = t.trim();
-    if (used.has(i) || x.length < 2 || x.length > 30 || /[\d٠-٩@:/]/.test(x) || NAME_STOP.test(x) || x.split(/\s+/).length > 4) continue;
+    if (used.has(i) || x.length < 3 || x.length > 30 || /[\d٠-٩@:/]/.test(x) || NAME_STOP.test(x) || x.split(/\s+/).length > 4) continue;
+    if ((x.match(/[\u0621-\u064AA-Za-z]/g) ?? []).length < 3 || /[^\s\u0621-\u064AA-Za-z.&_-]/.test(x) || looksGarbled(x)) continue;   // رموز/طلاسم لا تصلح اسمًا
     return x;
   }
   return null;
