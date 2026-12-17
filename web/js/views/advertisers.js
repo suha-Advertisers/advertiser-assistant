@@ -1,4 +1,5 @@
-import { h, clear, toast, fmtNum, fmtDate } from '../ui.js';
+import { h, clear, toast, fmtNum, fmtDate, ask } from '../ui.js';
+import { purgeAdvertisers } from '../purge.js';
 import { must } from '../ingest.js';
 import { fetchAll } from '../data.js';
 import { STATUS, STATUS_CLASS, SLOT, NOTE, pl, LOC_KIND, COMP, MISSING, FIELD } from '../labels.js';
@@ -43,10 +44,12 @@ async function runAssign(ctx, ids, label, onDone) {
 }
 
 export async function advertisersView(ctx) {
-  const [rows, locs] = await Promise.all([
+  const [rows, locs, plats] = await Promise.all([
     fetchAll(ctx.sb, 'advertisers', { select: 'id,display_name,status,deleted_at,merged_into_id', order: 'display_name' }),
     fetchAll(ctx.sb, 'advertiser_locations', { select: 'id,advertiser_id,kind,region_slug,city' }),
+    fetchAll(ctx.sb, 'advertiser_platforms', { select: 'id,advertiser_id,deleted_at' }),
   ]);
+  const linkN = new Map(); for (const p of plats) if (!p.deleted_at) linkN.set(p.advertiser_id, (linkN.get(p.advertiser_id) ?? 0) + 1);
   const all = rows.filter((a) => !a.deleted_at && !a.merged_into_id);
   // التصنيف من الأماكن المعتمدة فقط: السكن أولًا ثم التغطية ثم «يقبل العمل في»
   const ORDER = { residence: 0, coverage: 1, accepts_work: 2 };
@@ -56,7 +59,7 @@ export async function advertisersView(ctx) {
   const regionOf = (id) => { const p = place(id); return p?.region_slug ?? (p ? 'other' : 'none'); };
   const cityOf = (id) => place(id)?.city ?? '';
   const counts = {}; for (const a of all) { const r = regionOf(a.id); counts[r] = (counts[r] ?? 0) + 1; }
-  const st = { q: '', status: '', region: '', city: '', ...(saved ?? {}) }; saved = null;
+  const st = { q: '', status: '', region: '', city: '', nolinks: false, ...(saved ?? {}) }; saved = null;
   const sel = new Set(); let cur = [];
   const tbody = h('tbody', {}); const total = h('span', { class: 'mut small' });
   const regionName = (r) => (r === 'none' ? 'غير مصنّف' : r === 'other' ? 'منطقة غير محددة' : REGIONS[r] ?? r);
@@ -65,14 +68,15 @@ export async function advertisersView(ctx) {
   const selInfo = h('span', { class: 'mut small' });
   const assignSel = h('button', { class: 'pri', type: 'button', disabled: true, title: why, onclick: () => runAssign(ctx, [...sel], `${sel.size} محدد`, () => { saved = { ...st }; }) }, 'تعيين المنطقة والمدينة للمحدد');
   const allBox = h('input', { type: 'checkbox', 'aria-label': 'تحديد كل المعروض', disabled: !can, onchange: (e) => { cur.forEach((a) => (e.target.checked ? sel.add(a.id) : sel.delete(a.id))); draw(); } });
-  const syncSel = () => { selInfo.textContent = sel.size ? `محدد: ${sel.size}` : ''; assignSel.disabled = !can || !sel.size; assignSel.textContent = sel.size ? `تعيين المنطقة والمدينة للمحدد (${sel.size})` : 'تعيين المنطقة والمدينة للمحدد'; allBox.checked = cur.length > 0 && cur.every((a) => sel.has(a.id)); };
+  const syncSel = () => { selInfo.textContent = sel.size ? `محدد: ${sel.size}` : ''; assignSel.disabled = !can || !sel.size; purgeSel.disabled = !ctx.isOwner || !sel.size; purgeSel.textContent = sel.size ? `حذف نهائي للمحدد (${sel.size})` : 'حذف نهائي للمحدد'; assignSel.textContent = sel.size ? `تعيين المنطقة والمدينة للمحدد (${sel.size})` : 'تعيين المنطقة والمدينة للمحدد'; allBox.checked = cur.length > 0 && cur.every((a) => sel.has(a.id)); };
   const draw = () => { clear(tbody); const q = st.q.trim();
-    cur = all.filter((a) => (!q || a.display_name.includes(q)) && (!st.status || a.status === st.status) && (!st.region || regionOf(a.id) === st.region) && (!st.city || cityOf(a.id) === st.city));
+    cur = all.filter((a) => (!q || a.display_name.includes(q)) && (!st.status || a.status === st.status) && (!st.region || regionOf(a.id) === st.region) && (!st.city || cityOf(a.id) === st.city) && (!st.nolinks || !linkN.get(a.id)));
     total.textContent = `${cur.length} من ${all.length}`;
-    if (!cur.length) tbody.append(h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'لا نتائج.')));
+    if (!cur.length) tbody.append(h('tr', {}, h('td', { colspan: 7, class: 'empty' }, 'لا نتائج.')));
     cur.slice(0, 300).forEach((a) => tbody.append(h('tr', {},
       h('td', {}, h('input', { type: 'checkbox', 'aria-label': `تحديد ${a.display_name}`, disabled: !can, checked: sel.has(a.id), onchange: (e) => { e.target.checked ? sel.add(a.id) : sel.delete(a.id); syncSel(); } })),
       h('td', {}, h('a', { href: `#/advertiser/${a.id}` }, a.display_name)), h('td', {}, h('span', { class: `tag ${STATUS_CLASS[a.status] ?? ''}` }, STATUS[a.status])),
+      h('td', {}, linkN.get(a.id) ?? h('span', { class: 'mut' }, '—')),
       h('td', {}, regionOf(a.id) === 'none' ? h('span', { class: 'mut' }, 'غير مصنّف') : regionName(regionOf(a.id))), h('td', {}, cityOf(a.id) || (['none', 'other'].includes(regionOf(a.id)) ? '—' : OTHER_CITY)),
       h('td', {}, h('button', { type: 'button', disabled: !can, title: why, onclick: () => runAssign(ctx, [a.id], a.display_name, () => { saved = { ...st }; }) }, 'تعيين'))))); syncSel(); };
   const chip = (r) => h('button', { class: 'tag', type: 'button', 'aria-pressed': 'false', onclick: () => { st.region = st.region === r ? '' : r; regionSel.value = st.region; draw(); } }, `${regionName(r)} (${counts[r]})`);
@@ -82,26 +86,47 @@ export async function advertisersView(ctx) {
   const statusSel = h('select', { id: 's', onchange: (e) => { st.status = e.target.value; draw(); } }, h('option', { value: '' }, 'الكل'), Object.entries(STATUS).map(([k, v]) => h('option', { value: k }, v)));
   const qIn = h('input', { id: 'q', type: 'search', oninput: (e) => { st.q = e.target.value; draw(); } });
   qIn.value = st.q; regionSel.value = st.region; citySel.value = st.city; statusSel.value = st.status; st.region = regionSel.value; st.city = citySel.value; st.status = statusSel.value;
+  const nlBox = h('input', { type: 'checkbox', id: 'nl', checked: st.nolinks, onchange: (e) => { st.nolinks = e.target.checked; draw(); } });
+  const rejectedIds = all.filter((a) => a.status === 'rejected').map((a) => a.id);
+  const purgeSel = h('button', { type: 'button', disabled: true, title: ctx.isOwner ? null : 'للمالك فقط', onclick: () => runPurge(ctx, [...sel], `${sel.size} معلنًا محددًا`, () => { saved = { ...st }; }) }, 'حذف نهائي للمحدد');
+  const purgeRej = h('button', { type: 'button', disabled: !ctx.isOwner || !rejectedIds.length, title: ctx.isOwner ? null : 'للمالك فقط', onclick: () => runPurge(ctx, rejectedIds, `كل المعلنين المرفوضين (${rejectedIds.length})`, () => { saved = { ...st }; }) }, `حذف كل المرفوضين نهائيًا (${rejectedIds.length})`);
   const selectFiltered = h('button', { type: 'button', disabled: !can, title: why, onclick: () => { cur.forEach((a) => sel.add(a.id)); draw(); } }, 'تحديد كل نتائج التصفية');
   const clearSel = h('button', { type: 'button', onclick: () => { sel.clear(); draw(); } }, 'إلغاء التحديد');
   const box = h('div', {}, h('h1', {}, `المعلنون (${all.length})`),
     h('p', { class: 'mut small' }, 'التصنيف حسب المنطقة والمدينة يعتمد على الأماكن المعتمدة (في المراجعة أو بالتعيين اليدوي)؛ من لم يُعتمد له مكان يظهر «غير مصنّف».'),
     h('div', { class: 'row', style: 'margin-block-end:.5rem' }, Object.keys(counts).sort((x, y) => counts[y] - counts[x]).map(chip)),
-    h('div', { class: 'row card' }, h('label', { for: 'q' }, 'بحث بالاسم'), qIn, h('label', { for: 'rg' }, 'المنطقة'), regionSel, h('label', { for: 'ct' }, 'المدينة'), citySel, h('label', { for: 's' }, 'الحالة'), statusSel, total),
-    h('div', { class: 'row card' }, h('b', {}, 'تعيين المنطقة والمدينة:'), h('span', { class: 'mut small' }, 'لمعلن واحد من زر «تعيين» في صفّه، أو لعدة معلنين بتحديدهم هنا (يمكنك تصفيتهم أولًا ثم «تحديد كل نتائج التصفية»).'), selectFiltered, clearSel, assignSel, selInfo),
-    h('div', { class: 'card table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, [allBox, ...['المعلن', 'الحالة', 'المنطقة', 'المدينة', ''].map((t) => t)].map((t) => h('th', {}, t)))), tbody)));
+    h('div', { class: 'row card' }, h('label', { for: 'q' }, 'بحث بالاسم'), qIn, h('label', { for: 'rg' }, 'المنطقة'), regionSel, h('label', { for: 'ct' }, 'المدينة'), citySel, h('label', { for: 's' }, 'الحالة'), statusSel, h('label', { for: 'nl', class: 'small' }, nlBox, ' بلا روابط/حسابات فقط'), total),
+    h('div', { class: 'row card' }, h('b', {}, 'تعيين المنطقة والمدينة:'), h('span', { class: 'mut small' }, 'لمعلن واحد من زر «تعيين» في صفّه، أو لعدة معلنين بتحديدهم هنا (يمكنك تصفيتهم أولًا ثم «تحديد كل نتائج التصفية»).'), selectFiltered, clearSel, assignSel, selInfo, purgeSel, purgeRej),
+    h('div', { class: 'card table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, [allBox, ...['المعلن', 'الحالة', 'الروابط', 'المنطقة', 'المدينة', ''].map((t) => t)].map((t) => h('th', {}, t)))), tbody)));
   draw(); return box;
 }
 
 const AUTO_KEY = 'auto-next';
 const autoNext = () => { try { return localStorage.getItem(AUTO_KEY) !== '0'; } catch { return true; } };
 
-/** ينتقل إلى المعلن التالي الذي يحتاج استكمالًا (بترتيب قائمة المعلنين)، وإن لم يوجد يعود للقائمة. */
-async function goNext(ctx, id) {
+/** المعلن التالي الذي يحتاج استكمالًا (بترتيب قائمة المعلنين) أو null. */
+async function findNext(ctx, id) {
   const rows = await fetchAll(ctx.sb, 'advertisers', { select: 'id,status,deleted_at,merged_into_id', order: 'display_name' });
-  const nextId = nextIncomplete(rows.filter((a) => !a.deleted_at && !a.merged_into_id), id);
+  return nextIncomplete(rows.filter((a) => !a.deleted_at && !a.merged_into_id), id);
+}
+const goTo = (nextId) => {
   if (!nextId) { toast('لا يوجد معلن آخر يحتاج استكمالًا', 5000); location.hash = '#/advertisers'; return; }
   location.hash = `#/advertiser/${nextId}`;
+};
+const goNext = async (ctx, id) => goTo(await findNext(ctx, id));
+
+/** حذف نهائي لمعلنين (للمالك فقط) بعد تأكيد صريح، ثم إعادة رسم الصفحة. */
+async function runPurge(ctx, ids, label, onDone) {
+  if (!ctx.isOwner) return toast('الحذف النهائي للمالك فقط.', 5000);
+  if (!ids.length) return;
+  const ok = await ask({ title: 'حذف نهائي', body: `سيُحذف ${label} نهائيًا من قاعدة بيانات الموقع المساعد مع كل أدلته وأسعاره وحساباته ومحادثاته الخاصة. لا يمكن التراجع (لا توجد سلة محذوفات هنا).`, ok: `حذف نهائي (${ids.length})` });
+  if (!ok) return;
+  toast('جارٍ الحذف…', 120000);
+  try {
+    const r = await purgeAdvertisers(ctx.sb, ids);
+    toast(`حُذف ${r.deleted} نهائيًا${r.blocked.length ? ` — وتعذّر حذف ${r.blocked.length} (معلنون آخرون مدموجون فيهم؛ افصلهم أولًا بالتراجع من «التكرارات»)` : ''}`, 9000);
+    onDone?.(); window.dispatchEvent(new HashChangeEvent('hashchange'));
+  } catch (e) { console.error(e); toast(e.code === '42501' ? 'الحذف النهائي للمالك فقط.' : `تعذّر الحذف: ${e.message}`, 9000); }
 }
 
 const sec = (title, kids) => h('div', { class: 'card' }, h('h2', { style: 'margin-block-start:0' }, title), kids);
@@ -123,8 +148,21 @@ export async function advertiserView(ctx, [id]) {
 
   const statusSel = h('select', { id: 'st', disabled: !ctx.canReview && ['approved', 'rejected'].includes(a.status) }, Object.entries(STATUS).map(([k, v]) => h('option', { value: k, selected: k === a.status }, v)));
   statusSel.addEventListener('change', async () => {
+    if (statusSel.value === 'rejected' && ctx.isOwner) {            // الرفض = حذف نهائي من قاعدة بيانات الموقع المساعد
+      const ok = await ask({ title: 'رفض المعلن وحذفه نهائيًا', body: `سيُحذف «${a.display_name}» نهائيًا من قاعدة البيانات مع كل أدلته وأسعاره وحساباته ومحادثاته الخاصة. لا يمكن التراجع.`, ok: 'رفض وحذف نهائي' });
+      if (!ok) { statusSel.value = a.status; return; }
+      toast('جارٍ الحذف…', 60000);
+      try {
+        const nextId = autoNext() ? await findNext(ctx, id) : null;
+        const r = await purgeAdvertisers(sb, [id]);
+        if (r.blocked.length) { toast('تعذّر الحذف: معلنون آخرون مدموجون في هذا المعلن. افصلهم أولًا بالتراجع من «التكرارات».', 9000); statusSel.value = a.status; return; }
+        toast('حُذف المعلن نهائيًا', 5000);
+        if (autoNext()) goTo(nextId); else location.hash = '#/advertisers';
+      } catch (e) { console.error(e); toast(`تعذّر الحذف: ${e.message}`, 9000); statusSel.value = a.status; }
+      return;
+    }
     const r = await sb.from('advertisers').update({ status: statusSel.value }).eq('id', id);
-    if (r.error) { toast(r.error.code === '42501' ? 'الاعتماد والرفض للمراجع أو المالك فقط.' : r.error.message, 6000); statusSel.value = a.status; } else { a.status = statusSel.value; toast('حُدّثت الحالة'); if (['approved', 'rejected'].includes(a.status) && autoNext()) await goNext(ctx, id); }
+    if (r.error) { toast(r.error.code === '42501' ? 'الاعتماد والرفض للمراجع أو المالك فقط.' : r.error.message, 6000); statusSel.value = a.status; } else { a.status = statusSel.value; toast(a.status === 'rejected' ? 'حُدّثت الحالة (الحذف النهائي للمرفوضين يتم بيد المالك)' : 'حُدّثت الحالة'); if (['approved', 'rejected'].includes(a.status) && autoNext()) await goNext(ctx, id); }
   });
   const bulk = pend.length ? h('button', { class: 'pri', disabled: !ctx.canReview, onclick: async (e) => {
     e.target.disabled = true; const r = await approveAll(sb, { advertiserId: id }, { markAdvertisers: true });
