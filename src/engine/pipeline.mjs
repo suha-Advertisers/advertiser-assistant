@@ -14,9 +14,16 @@ export const chunk = (items, size) => {
 };
 
 /** يشغّل كل المستخرجات ويتأكد أن مفاتيح التكرار فريدة (وإلا فهناك خطأ برمجي لا يُسكَت عنه) */
+/**
+ * سياسة الملاحظات (قاعدة المالك): لا يُسجَّل شيء لا يخص سعر الإعلان المنزلي/الحضوري أو مقابل المنتج (الضيافة)
+ * أو طريقة الإعلان. سعر بلا نوع إعلان (خانة note) هو رقم عائم لا نعرف ما هو => يُسقَط، ولا يبقى منه إلا ما ربطه
+ * النص صراحةً بالمنزلي/الحضوري (أول تعامل/خاص مع نوع الإعلان).
+ */
+export const isRelevantRecord = (r) => !(r.field === 'price' && r.value?.slot === 'note' && r.value?.ad_type !== 'home' && r.value?.ad_type !== 'onsite');
+
 export function extractAll(messages) {
   const records = [
-    ...extractPricesFromMessages(messages), ...extractLocations(messages),
+    ...extractPricesFromMessages(messages).filter(isRelevantRecord), ...extractLocations(messages),
     ...extractAccountMentions(messages), ...extractReferrals(messages),
     ...extractCooperation(messages), ...extractContacts(messages),
   ];
