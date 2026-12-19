@@ -1,21 +1,33 @@
 // حذف معلنين نهائيًا من قاعدة بيانات الموقع المساعد (للمالك فقط: سياسات RLS تمنع غيره).
 // ما يُحذف تلقائيًا بالتتالي: الأسماء والحسابات والجوالات والأماكن والعروض والأسعار والترشيحات التي هو مرجعها وقرارات التكرار.
 // ما يلزم حذفه/فكّه هنا لأن مفاتيحه الخارجية لا تتتالى: أدلته المستخرجة، ومحادثاته/صوره التي كانت له وحده، وترشيحات أشارت إليه،
-// وسجل الدمج. معلن دُمج فيه معلنون آخرون (وليسوا ضمن الحذف) لا يُحذف: يُبلَّغ عنه، لأن حذفه يكسر سجل الدمج.
+// وسجل الدمج. معلن دُمج فيه معلنون آخرون (وليسوا ضمن الحذف): افتراضيًا لا يُحذف ويُبلَّغ عنه، ومع force يُحذف هو فقط
+// ويُفكّ ارتباط المدموجين فيه فيعودون معلنين مستقلين (لا يُحذفون).
 import { must } from './ingest.js';
 
 const BATCH = 40;
 const chunks = (a, n) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
 
 /** @returns {Promise<{deleted:number, blocked:string[]}>} blocked = معرفات لم تُحذف لأن غيرهم مدموج فيهم */
-export async function purgeAdvertisers(sb, advIds, { onProgress } = {}) {
+/** المحددون الذين دُمج فيهم معلنون آخرون من خارج المحدد (حذفهم يُفكّ ارتباط أولئك). */
+export async function findBlocked(sb, advIds) {
+  const all = [...new Set(advIds)]; const inSet = new Set(all); const out = new Set(); let kidsCount = 0;
+  for (const batch of chunks(all, BATCH)) {
+    const kids = must(await sb.from('advertisers').select('id,merged_into_id').in('merged_into_id', batch), 'merged children');
+    for (const k of kids) if (!inSet.has(k.id)) { out.add(k.merged_into_id); kidsCount++; }
+  }
+  return { ids: [...out], kids: kidsCount };
+}
+
+export async function purgeAdvertisers(sb, advIds, { onProgress, force = false } = {}) {
   const all = [...new Set(advIds)]; const inSet = new Set(all); const res = { deleted: 0, blocked: [] };
   for (const batch of chunks(all, BATCH)) {
     // 1) المدموجون فيه: من هم خارج الحذف يمنعونه، ومن هم ضمنه نفكّ ارتباطهم ليُحذف الجميع معًا
     const kids = must(await sb.from('advertisers').select('id,merged_into_id').in('merged_into_id', batch), 'merged children');
-    const blocked = new Set(kids.filter((k) => !inSet.has(k.id)).map((k) => k.merged_into_id));
-    const inner = kids.filter((k) => inSet.has(k.id)).map((k) => k.id);
-    if (inner.length) must(await sb.from('advertisers').update({ merged_into_id: null }).in('id', inner), 'unlink merged');
+    const outer = kids.filter((k) => !inSet.has(k.id));
+    const blocked = new Set(force ? [] : outer.map((k) => k.merged_into_id));
+    const unlink = [...kids.filter((k) => inSet.has(k.id)), ...(force ? outer : [])].map((k) => k.id);   // المدموجون فيه: يُفكّ ارتباطهم (ضمن الحذف يُحذفون معه، وخارجه يبقون مستقلين)
+    if (unlink.length) must(await sb.from('advertisers').update({ merged_into_id: null }).in('id', unlink), 'unlink merged');
     const ids = batch.filter((id) => !blocked.has(id)); res.blocked.push(...blocked);
     if (!ids.length) continue;
 
