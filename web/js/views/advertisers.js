@@ -1,5 +1,5 @@
 import { h, clear, toast, fmtNum, fmtDate, ask } from '../ui.js';
-import { purgeAdvertisers } from '../purge.js';
+import { purgeAdvertisers, findBlocked } from '../purge.js';
 import { must } from '../ingest.js';
 import { fetchAll } from '../data.js';
 import { STATUS, STATUS_CLASS, SLOT, NOTE, pl, LOC_KIND, COMP, MISSING, FIELD } from '../labels.js';
@@ -119,12 +119,15 @@ const goNext = async (ctx, id) => goTo(await findNext(ctx, id));
 async function runPurge(ctx, ids, label, onDone) {
   if (!ctx.isOwner) return toast('الحذف النهائي للمالك فقط.', 5000);
   if (!ids.length) return;
-  const ok = await ask({ title: 'حذف نهائي', body: `سيُحذف ${label} نهائيًا من قاعدة بيانات الموقع المساعد مع كل أدلته وأسعاره وحساباته ومحادثاته الخاصة. لا يمكن التراجع (لا توجد سلة محذوفات هنا).`, ok: `حذف نهائي (${ids.length})` });
+  let merged = { ids: [], kids: 0 };
+  try { merged = await findBlocked(ctx.sb, ids); } catch (e) { console.warn(e); }
+  const warn = merged.ids.length ? ` تنبيه: ${merged.ids.length} من المحددين دُمج فيهم ${merged.kids} معلنًا آخر؛ سيُحذف المحدد فقط، ويعود المدموجون فيه معلنين مستقلين في القائمة.` : '';
+  const ok = await ask({ title: 'حذف نهائي', body: `سيُحذف ${label} نهائيًا من قاعدة بيانات الموقع المساعد مع كل أدلته وأسعاره وحساباته ومحادثاته الخاصة. لا يمكن التراجع (لا توجد سلة محذوفات هنا).${warn}`, ok: `حذف نهائي (${ids.length})` });
   if (!ok) return;
   toast('جارٍ الحذف…', 120000);
   try {
-    const r = await purgeAdvertisers(ctx.sb, ids);
-    toast(`حُذف ${r.deleted} نهائيًا${r.blocked.length ? ` — وتعذّر حذف ${r.blocked.length} (معلنون آخرون مدموجون فيهم؛ افصلهم أولًا بالتراجع من «التكرارات»)` : ''}`, 9000);
+    const r = await purgeAdvertisers(ctx.sb, ids, { force: true });
+    toast(`حُذف ${r.deleted} نهائيًا${merged.kids ? ` — وعاد ${merged.kids} معلنًا كانوا مدموجين فيهم مستقلين` : ''}`, 9000);
     onDone?.(); window.dispatchEvent(new HashChangeEvent('hashchange'));
   } catch (e) { console.error(e); toast(e.code === '42501' ? 'الحذف النهائي للمالك فقط.' : `تعذّر الحذف: ${e.message}`, 9000); }
 }
@@ -149,13 +152,15 @@ export async function advertiserView(ctx, [id]) {
   const statusSel = h('select', { id: 'st', disabled: !ctx.canReview && ['approved', 'rejected'].includes(a.status) }, Object.entries(STATUS).map(([k, v]) => h('option', { value: k, selected: k === a.status }, v)));
   statusSel.addEventListener('change', async () => {
     if (statusSel.value === 'rejected' && ctx.isOwner) {            // الرفض = حذف نهائي من قاعدة بيانات الموقع المساعد
-      const ok = await ask({ title: 'رفض المعلن وحذفه نهائيًا', body: `سيُحذف «${a.display_name}» نهائيًا من قاعدة البيانات مع كل أدلته وأسعاره وحساباته ومحادثاته الخاصة. لا يمكن التراجع.`, ok: 'رفض وحذف نهائي' });
+      let merged = { ids: [], kids: 0 };
+      try { merged = await findBlocked(sb, [id]); } catch (e) { console.warn(e); }
+      const warn = merged.kids ? ` تنبيه: دُمج فيه ${merged.kids} معلنًا آخر؛ سيُحذف هو فقط ويعود أولئك معلنين مستقلين.` : '';
+      const ok = await ask({ title: 'رفض المعلن وحذفه نهائيًا', body: `سيُحذف «${a.display_name}» نهائيًا من قاعدة البيانات مع كل أدلته وأسعاره وحساباته ومحادثاته الخاصة. لا يمكن التراجع.${warn}`, ok: 'رفض وحذف نهائي' });
       if (!ok) { statusSel.value = a.status; return; }
       toast('جارٍ الحذف…', 60000);
       try {
         const nextId = autoNext() ? await findNext(ctx, id) : null;
-        const r = await purgeAdvertisers(sb, [id]);
-        if (r.blocked.length) { toast('تعذّر الحذف: معلنون آخرون مدموجون في هذا المعلن. افصلهم أولًا بالتراجع من «التكرارات».', 9000); statusSel.value = a.status; return; }
+        await purgeAdvertisers(sb, [id], { force: true });
         toast('حُذف المعلن نهائيًا', 5000);
         if (autoNext()) goTo(nextId); else location.hash = '#/advertisers';
       } catch (e) { console.error(e); toast(`تعذّر الحذف: ${e.message}`, 9000); statusSel.value = a.status; }
